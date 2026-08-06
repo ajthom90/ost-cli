@@ -1,7 +1,7 @@
 VERSION ?= dev
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test vet cross clean
+.PHONY: build test vet cross universal clean
 
 build:
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o ost-cli ./cmd/ost-cli
@@ -21,6 +21,20 @@ cross:
 		echo "building $$out"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags "$(LDFLAGS)" -o "$$out" ./cmd/ost-cli; \
 	done
+	@$(MAKE) universal
+
+# macOS universal (arm64 + amd64). Requires lipo (Xcode CLT on macOS).
+universal:
+	@mkdir -p dist
+	@if ! command -v lipo >/dev/null 2>&1; then \
+		echo "lipo not found; skip universal binary (install Xcode CLT on macOS)"; \
+		exit 0; \
+	fi
+	@test -f dist/ost-cli_darwin_arm64 || CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/ost-cli_darwin_arm64 ./cmd/ost-cli
+	@test -f dist/ost-cli_darwin_amd64 || CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/ost-cli_darwin_amd64 ./cmd/ost-cli
+	@echo "building dist/ost-cli_darwin_universal"
+	@lipo -create -output dist/ost-cli_darwin_universal dist/ost-cli_darwin_arm64 dist/ost-cli_darwin_amd64
+	@lipo -info dist/ost-cli_darwin_universal
 
 clean:
 	rm -rf ost-cli dist

@@ -6,8 +6,8 @@ GitHub Actions can ship **signed + notarized** macOS binaries on every `v*` tag.
 
 | Job | Runner | What it produces |
 |-----|--------|------------------|
-| `release` | `ubuntu-latest` | All 6 OS/arch archives via GoReleaser; Darwin binaries signed & notarized with [quill](https://github.com/anchore/quill) (no Apple hardware needed) |
-| `macos-dmg` | `macos-latest` | Stapled `.dmg` images (best Gatekeeper UX); attached to the same GitHub Release |
+| `release` | `ubuntu-latest` | Linux/Windows archives + **one universal macOS binary** (`ost-cli_darwin_all.tar.gz`, arm64+amd64 via GoReleaser `universal_binaries`); Darwin signed & notarized with [quill](https://github.com/anchore/quill) |
+| `macos-dmg` | `macos-latest` | One stapled **universal** DMG (`ost-cli_darwin_universal.dmg`); attached to the same GitHub Release |
 
 Without the secrets below, `release` still builds all platforms but **skips** notarization. The DMG job is skipped if `MACOS_SIGN_P12` is empty.
 
@@ -81,10 +81,12 @@ git push origin v0.1.0
 
 Watch **Actions** → **Release**. When both jobs finish, the GitHub Release will include:
 
-- `ost-cli_darwin_arm64.tar.gz` / `ost-cli_darwin_amd64.tar.gz` (signed + notarized binaries)
+- `ost-cli_darwin_all.tar.gz` — universal binary (Apple Silicon + Intel), signed + notarized
+- `ost-cli_darwin_universal.dmg` — same binary in a stapled DMG (best Gatekeeper UX)
 - `ost-cli_linux_*`, `ost-cli_windows_*`
-- `ost-cli_darwin_arm64.dmg` / `ost-cli_darwin_amd64.dmg` (signed + notarized + **stapled**)
 - `SHA256SUMS`
+
+macOS users only need **one** download; `lipo`/`universal_binaries` embeds both architectures.
 
 ## Local dry-run (optional)
 

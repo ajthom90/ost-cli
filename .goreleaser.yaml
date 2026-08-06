@@ -22,7 +22,16 @@ builds:
     ldflags:
       - -s -w -X main.version={{.Version}}
 
-# Sign + notarize macOS binaries via quill (works on Linux CI).
+# Merge darwin/amd64 + darwin/arm64 into one universal (lipo-style) binary.
+# replace: true drops single-arch Darwin artifacts so releases ship one macOS build.
+universal_binaries:
+  - id: ost-cli
+    ids:
+      - ost-cli
+    replace: true
+    name_template: ost-cli
+
+# Sign + notarize the universal macOS binary via quill (works on Linux CI).
 # Enabled only when MACOS_SIGN_P12 is set (GitHub Actions secrets).
 notarize:
   macos:
@@ -41,6 +50,7 @@ notarize:
 
 archives:
   - formats: [tar.gz]
+    # darwin universal uses Arch=all → ost-cli_darwin_all.tar.gz
     name_template: >-
       {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}
     format_overrides:

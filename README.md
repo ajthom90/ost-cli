@@ -41,11 +41,11 @@ Cross-compile all release targets:
 make cross
 ```
 
-Produces binaries under `dist/` for Windows, macOS, and Linux (amd64 + arm64).
+Produces binaries under `dist/` for Windows, macOS, and Linux (amd64 + arm64), plus `ost-cli_darwin_universal` (arm64+amd64 via `lipo`) when Xcode CLT is available.
 
 ### Automated releases (including macOS notarization)
 
-Push a version tag (`v*`) to trigger GitHub Actions: multi-platform builds via GoReleaser, signed/notarized Darwin archives, and optional stapled DMGs.
+Push a version tag (`v*`) to trigger GitHub Actions: multi-platform builds via GoReleaser, a **universal** signed/notarized macOS archive, and an optional stapled universal DMG.
 
 See **[docs/macos-notarization-ci.md](docs/macos-notarization-ci.md)** for the Apple secrets to add once.
 

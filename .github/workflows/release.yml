@@ -99,7 +99,7 @@ jobs:
 
           echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
 
-      - name: Build, sign, notarize, staple DMGs
+      - name: Build universal binary, sign, notarize, staple DMG
         if: steps.check.outputs.available == 'true'
         env:
           IDENTITY: "Developer ID Application: Andrew Thom (LL334G7KP2)"
@@ -109,38 +109,42 @@ jobs:
           LDFLAGS="-s -w -X main.version=${VERSION}"
 
           mkdir -p dist/dmg
-          for ARCH in arm64 amd64; do
-            OUT="dist/ost-cli_darwin_${ARCH}"
-            CGO_ENABLED=0 GOOS=darwin GOARCH="$ARCH" go build -ldflags "$LDFLAGS" -o "$OUT" ./cmd/ost-cli
 
-            codesign --force --options runtime --timestamp \
-              --sign "$IDENTITY" \
-              --keychain "$KEYCHAIN_PATH" \
-              "$OUT"
-            codesign --verify --verbose "$OUT"
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "$LDFLAGS" -o dist/ost-cli_darwin_arm64 ./cmd/ost-cli
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/ost-cli_darwin_amd64 ./cmd/ost-cli
 
-            STAGE="dist/stage_${ARCH}"
-            rm -rf "$STAGE"
-            mkdir -p "$STAGE"
-            cp "$OUT" "$STAGE/ost-cli"
-            chmod +x "$STAGE/ost-cli"
+          # Fat binary: Apple Silicon + Intel
+          lipo -create -output dist/ost-cli_darwin_universal \
+            dist/ost-cli_darwin_arm64 dist/ost-cli_darwin_amd64
+          lipo -info dist/ost-cli_darwin_universal
 
-            DMG="dist/dmg/ost-cli_darwin_${ARCH}.dmg"
-            hdiutil create -volname "ost-cli" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
-            codesign --force --timestamp --sign "$IDENTITY" --keychain "$KEYCHAIN_PATH" "$DMG"
+          # Sign the universal binary once (not the thin slices)
+          codesign --force --options runtime --timestamp \
+            --sign "$IDENTITY" \
+            --keychain "$KEYCHAIN_PATH" \
+            dist/ost-cli_darwin_universal
+          codesign --verify --verbose dist/ost-cli_darwin_universal
 
-            xcrun notarytool submit "$DMG" --keychain-profile "ost-cli-notary" --keychain "$KEYCHAIN_PATH" --wait
-            xcrun stapler staple "$DMG"
-            xcrun stapler validate "$DMG"
-          done
+          STAGE="dist/stage_universal"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp dist/ost-cli_darwin_universal "$STAGE/ost-cli"
+          chmod +x "$STAGE/ost-cli"
+
+          DMG="dist/dmg/ost-cli_darwin_universal.dmg"
+          hdiutil create -volname "ost-cli" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+          codesign --force --timestamp --sign "$IDENTITY" --keychain "$KEYCHAIN_PATH" "$DMG"
+
+          xcrun notarytool submit "$DMG" --keychain-profile "ost-cli-notary" --keychain "$KEYCHAIN_PATH" --wait
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
           ls -la dist/dmg/
 
-      - name: Upload DMGs to GitHub Release
+      - name: Upload DMG to GitHub Release
         if: steps.check.outputs.available == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${GITHUB_REF_NAME}" \
-            dist/dmg/ost-cli_darwin_arm64.dmg \
-            dist/dmg/ost-cli_darwin_amd64.dmg \
+            dist/dmg/ost-cli_darwin_universal.dmg \
             --clobber
