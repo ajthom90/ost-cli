@@ -205,7 +205,7 @@ go install github.com/ajthom90/ost-cli/cmd/ost-cli@latest
 ## Testing strategy
 
 - Unit tests: URL normalization, Mbps math, jitter, JSON shape, flag validation.
-- TLS policy tests with `httptest` and custom certs where practical.
+- TLS policy tests with `net/http/httptest` and custom certificates where practical.
 - Integration (manual / optional CI if network allows): three servers above — trusted HTTPS, self-signed (`-k`/`-y`/refuse), HTTP.
 - Cross-compile smoke: all six `GOOS`/`GOARCH` produce binaries.
 
