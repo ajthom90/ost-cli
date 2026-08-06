@@ -18,19 +18,23 @@ Download the asset for your OS from the [Releases](https://github.com/ajthom90/o
 
 | Platform | Asset |
 |----------|--------|
-| **macOS** (Apple Silicon + Intel) | `ost-cli_darwin_all.tar.gz` or `ost-cli_darwin_universal.dmg` |
+| **macOS** (Apple Silicon + Intel) | `ost-cli_darwin_all.zip` |
 | Linux amd64 / arm64 | `ost-cli_linux_amd64.tar.gz` / `ost-cli_linux_arm64.tar.gz` |
 | Windows amd64 / arm64 | `ost-cli_windows_amd64.zip` / `ost-cli_windows_arm64.zip` |
 
 #### macOS: signed & notarized
 
-Official macOS release builds are:
+Official macOS release builds are a single **zip** containing a universal `ost-cli` binary:
 
-- **Universal** — one binary for Apple Silicon and Intel (`lipo` fat binary)
+- **Universal** — one binary for Apple Silicon and Intel
 - **Signed** with Developer ID Application
-- **Notarized** by Apple (and the DMG is **stapled**) so Gatekeeper accepts downloads without “unidentified developer” workarounds
+- **Notarized** by Apple so Gatekeeper accepts downloads without “unidentified developer” workarounds
 
-Prefer the **DMG** (`ost-cli_darwin_universal.dmg`) for the smoothest install experience. The tarball contains the same notarized universal binary.
+```bash
+unzip ost-cli_darwin_all.zip
+chmod +x ost-cli   # if needed
+./ost-cli --version
+```
 
 If a browser still quarantines a file, you can clear it with:
 
@@ -69,10 +73,7 @@ Produces binaries under `dist/` for Windows, macOS, and Linux (amd64 + arm64). O
 
 ### Automated releases
 
-Push a version tag (`v*`) to run GitHub Actions:
-
-1. **GoReleaser** — multi-platform archives; universal macOS binary signed and notarized via Apple’s notary service  
-2. **macOS job** — universal DMG signed, notarized, and stapled, then attached to the same release  
+Push a version tag (`v*`) to run GitHub Actions (GoReleaser): multi-platform archives, with a **universal** macOS zip signed and notarized via Apple’s notary service.
 
 Maintainer setup for Apple credentials: **[docs/macos-notarization-ci.md](docs/macos-notarization-ci.md)**.
 

@@ -1,15 +1,16 @@
 # macOS signing & notarization in CI
 
-GitHub Actions can ship **signed + notarized** macOS binaries on every `v*` tag.
+GitHub Actions can ship a **signed + notarized** universal macOS zip on every `v*` tag.
 
 ## How it works
 
 | Job | Runner | What it produces |
 |-----|--------|------------------|
-| `release` | `ubuntu-latest` | Linux/Windows archives + **one universal macOS binary** (`ost-cli_darwin_all.tar.gz`, arm64+amd64 via GoReleaser `universal_binaries`); Darwin signed & notarized with [quill](https://github.com/anchore/quill) |
-| `macos-dmg` | `macos-latest` | One stapled **universal** DMG (`ost-cli_darwin_universal.dmg`); attached to the same GitHub Release |
+| `release` | `ubuntu-latest` | Linux/Windows archives + **one universal macOS zip** (`ost-cli_darwin_all.zip`, arm64+amd64 via GoReleaser `universal_binaries`); Darwin signed & notarized with [quill](https://github.com/anchore/quill) |
 
-Without the secrets below, `release` still builds all platforms but **skips** notarization. The DMG job is skipped if `MACOS_SIGN_P12` is empty.
+Without the secrets below, `release` still builds all platforms but **skips** notarization.
+
+macOS is shipped as a **zip** (not a DMG): better fit for a CLI — unzip and run.
 
 ## One-time: export secrets
 
@@ -58,35 +59,31 @@ Repo → **Settings** → **Secrets and variables** → **Actions** → **New re
 | `MACOS_NOTARY_KEY` | Base64 of the `.p8` file |
 | `MACOS_NOTARY_KEY_ID` | Key ID (e.g. `ABC123DEFG`) |
 | `MACOS_NOTARY_ISSUER_ID` | Issuer UUID |
-| `KEYCHAIN_PASSWORD` | Optional random string for the CI keychain (DMG job); if omitted, CI generates one |
 
 CLI alternative:
 
 ```bash
-# After you have the files and values locally:
 gh secret set MACOS_SIGN_P12 < Certificates.p12.b64
 gh secret set MACOS_SIGN_PASSWORD
 gh secret set MACOS_NOTARY_KEY < AuthKey.p8.b64
 gh secret set MACOS_NOTARY_KEY_ID
 gh secret set MACOS_NOTARY_ISSUER_ID
-gh secret set KEYCHAIN_PASSWORD  # optional
 ```
 
 ## Trigger a release
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
-Watch **Actions** → **Release**. When both jobs finish, the GitHub Release will include:
+Watch **Actions** → **Release**. When finished, the GitHub Release will include:
 
-- `ost-cli_darwin_all.tar.gz` — universal binary (Apple Silicon + Intel), signed + notarized
-- `ost-cli_darwin_universal.dmg` — same binary in a stapled DMG (best Gatekeeper UX)
+- `ost-cli_darwin_all.zip` — universal binary (Apple Silicon + Intel), signed + notarized
 - `ost-cli_linux_*`, `ost-cli_windows_*`
 - `SHA256SUMS`
 
-macOS users only need **one** download; `lipo`/`universal_binaries` embeds both architectures.
+macOS users only need **one** download; unzip and run `ost-cli`.
 
 ## Local dry-run (optional)
 
@@ -109,8 +106,7 @@ goreleaser release --snapshot --clean
 | Notarization skipped | `MACOS_SIGN_P12` secret missing or empty |
 | `security import` fails | Wrong `MACOS_SIGN_PASSWORD` or corrupt base64 |
 | Notary auth failed | Wrong Key ID / Issuer ID / `.p8` contents |
-| DMG job skipped | Secret not available to workflow (check repo secrets, not environment-only) |
-| Identity not found on macOS job | Identity string in workflow must match cert exactly: `Developer ID Application: Andrew Thom (LL334G7KP2)` |
+| Identity not found | Identity must match cert: `Developer ID Application: Andrew Thom (LL334G7KP2)` |
 
 ## Security notes
 

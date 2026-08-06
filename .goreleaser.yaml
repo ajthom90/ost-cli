@@ -50,11 +50,13 @@ notarize:
 
 archives:
   - formats: [tar.gz]
-    # darwin universal uses Arch=all → ost-cli_darwin_all.tar.gz
+    # darwin universal uses Arch=all → ost-cli_darwin_all.zip
     name_template: >-
       {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}
     format_overrides:
       - goos: windows
+        formats: [zip]
+      - goos: darwin
         formats: [zip]
 
 checksum:
