@@ -9,6 +9,7 @@ permissions:
   contents: write
 
 jobs:
+  # Build all platforms; sign+notarize Darwin via quill (no macOS runner required).
   release:
     runs-on: ubuntu-latest
     steps:
@@ -28,3 +29,118 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Developer ID Application certificate (.p12) base64-encoded
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          # App Store Connect API key (.p8) base64-encoded + metadata
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+
+  # Optional: build stapled DMGs on a macOS runner and attach to the same release.
+  # Requires the same Apple secrets as the release job. No-ops if secrets are missing.
+  macos-dmg:
+    needs: release
+    runs-on: macos-latest
+    steps:
+      - name: Check for signing secrets
+        id: check
+        env:
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+        run: |
+          if [ -z "$MACOS_SIGN_P12" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "MACOS_SIGN_P12 not set; skipping stapled DMGs."
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.available == 'true'
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        if: steps.check.outputs.available == 'true'
+        with:
+          go-version: "stable"
+
+      - name: Import signing certificate and notary profile
+        if: steps.check.outputs.available == 'true'
+        env:
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          CERTIFICATE_PATH="$RUNNER_TEMP/ost-cli.p12"
+          KEY_PATH="$RUNNER_TEMP/ost-cli.p8"
+          KEYCHAIN_PATH="$RUNNER_TEMP/ost-cli.keychain-db"
+          KC_PASS="${KEYCHAIN_PASSWORD:-$(openssl rand -base64 24)}"
+
+          echo -n "$MACOS_SIGN_P12" | base64 --decode -o "$CERTIFICATE_PATH"
+          echo -n "$MACOS_NOTARY_KEY" | base64 --decode -o "$KEY_PATH"
+
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+          security import "$CERTIFICATE_PATH" -P "$MACOS_SIGN_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          xcrun notarytool store-credentials "ost-cli-notary" \
+            --key "$KEY_PATH" \
+            --key-id "$MACOS_NOTARY_KEY_ID" \
+            --issuer "$MACOS_NOTARY_ISSUER_ID" \
+            --keychain "$KEYCHAIN_PATH"
+
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+      - name: Build, sign, notarize, staple DMGs
+        if: steps.check.outputs.available == 'true'
+        env:
+          IDENTITY: "Developer ID Application: Andrew Thom (LL334G7KP2)"
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+
+          mkdir -p dist/dmg
+          for ARCH in arm64 amd64; do
+            OUT="dist/ost-cli_darwin_${ARCH}"
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$ARCH" go build -ldflags "$LDFLAGS" -o "$OUT" ./cmd/ost-cli
+
+            codesign --force --options runtime --timestamp \
+              --sign "$IDENTITY" \
+              --keychain "$KEYCHAIN_PATH" \
+              "$OUT"
+            codesign --verify --verbose "$OUT"
+
+            STAGE="dist/stage_${ARCH}"
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE"
+            cp "$OUT" "$STAGE/ost-cli"
+            chmod +x "$STAGE/ost-cli"
+
+            DMG="dist/dmg/ost-cli_darwin_${ARCH}.dmg"
+            hdiutil create -volname "ost-cli" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+            codesign --force --timestamp --sign "$IDENTITY" --keychain "$KEYCHAIN_PATH" "$DMG"
+
+            xcrun notarytool submit "$DMG" --keychain-profile "ost-cli-notary" --keychain "$KEYCHAIN_PATH" --wait
+            xcrun stapler staple "$DMG"
+            xcrun stapler validate "$DMG"
+          done
+          ls -la dist/dmg/
+
+      - name: Upload DMGs to GitHub Release
+        if: steps.check.outputs.available == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" \
+            dist/dmg/ost-cli_darwin_arm64.dmg \
+            dist/dmg/ost-cli_darwin_amd64.dmg \
+            --clobber

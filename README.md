@@ -43,6 +43,12 @@ make cross
 
 Produces binaries under `dist/` for Windows, macOS, and Linux (amd64 + arm64).
 
+### Automated releases (including macOS notarization)
+
+Push a version tag (`v*`) to trigger GitHub Actions: multi-platform builds via GoReleaser, signed/notarized Darwin archives, and optional stapled DMGs.
+
+See **[docs/macos-notarization-ci.md](docs/macos-notarization-ci.md)** for the Apple secrets to add once.
+
 ## Usage
 
 ```bash
