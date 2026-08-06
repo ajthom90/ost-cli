@@ -14,11 +14,35 @@ go install github.com/ajthom90/ost-cli/cmd/ost-cli@latest
 
 ### From GitHub Releases
 
-Download the binary for your OS/architecture from the [Releases](https://github.com/ajthom90/ost-cli/releases) page, make it executable, and put it on your `PATH`.
+Download the asset for your OS from the [Releases](https://github.com/ajthom90/ost-cli/releases) page, make it executable, and put it on your `PATH`.
 
-### Homebrew (after first release)
+| Platform | Asset |
+|----------|--------|
+| **macOS** (Apple Silicon + Intel) | `ost-cli_darwin_all.tar.gz` or `ost-cli_darwin_universal.dmg` |
+| Linux amd64 / arm64 | `ost-cli_linux_amd64.tar.gz` / `ost-cli_linux_arm64.tar.gz` |
+| Windows amd64 / arm64 | `ost-cli_windows_amd64.zip` / `ost-cli_windows_arm64.zip` |
 
-A personal tap is planned right after the first tagged release:
+#### macOS: signed & notarized
+
+Official macOS release builds are:
+
+- **Universal** — one binary for Apple Silicon and Intel (`lipo` fat binary)
+- **Signed** with Developer ID Application
+- **Notarized** by Apple (and the DMG is **stapled**) so Gatekeeper accepts downloads without “unidentified developer” workarounds
+
+Prefer the **DMG** (`ost-cli_darwin_universal.dmg`) for the smoothest install experience. The tarball contains the same notarized universal binary.
+
+If a browser still quarantines a file, you can clear it with:
+
+```bash
+xattr -dr com.apple.quarantine ./ost-cli
+```
+
+That should not be necessary for official release assets.
+
+### Homebrew (planned)
+
+A personal tap is planned after the first tagged release:
 
 ```bash
 brew install ajthom90/tap/ost-cli
@@ -41,13 +65,16 @@ Cross-compile all release targets:
 make cross
 ```
 
-Produces binaries under `dist/` for Windows, macOS, and Linux (amd64 + arm64), plus `ost-cli_darwin_universal` (arm64+amd64 via `lipo`) when Xcode CLT is available.
+Produces binaries under `dist/` for Windows, macOS, and Linux (amd64 + arm64). On macOS with Xcode CLT, also builds `ost-cli_darwin_universal`.
 
-### Automated releases (including macOS notarization)
+### Automated releases
 
-Push a version tag (`v*`) to trigger GitHub Actions: multi-platform builds via GoReleaser, a **universal** signed/notarized macOS archive, and an optional stapled universal DMG.
+Push a version tag (`v*`) to run GitHub Actions:
 
-See **[docs/macos-notarization-ci.md](docs/macos-notarization-ci.md)** for the Apple secrets to add once.
+1. **GoReleaser** — multi-platform archives; universal macOS binary signed and notarized via Apple’s notary service  
+2. **macOS job** — universal DMG signed, notarized, and stapled, then attached to the same release  
+
+Maintainer setup for Apple credentials: **[docs/macos-notarization-ci.md](docs/macos-notarization-ci.md)**.
 
 ## Usage
 

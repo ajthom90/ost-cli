@@ -24,17 +24,18 @@ cross:
 	@$(MAKE) universal
 
 # macOS universal (arm64 + amd64). Requires lipo (Xcode CLT on macOS).
+# Entire body is one shell so "skip" actually skips on Linux CI.
 universal:
 	@mkdir -p dist
 	@if ! command -v lipo >/dev/null 2>&1; then \
 		echo "lipo not found; skip universal binary (install Xcode CLT on macOS)"; \
-		exit 0; \
+	else \
+		test -f dist/ost-cli_darwin_arm64 || CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/ost-cli_darwin_arm64 ./cmd/ost-cli; \
+		test -f dist/ost-cli_darwin_amd64 || CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/ost-cli_darwin_amd64 ./cmd/ost-cli; \
+		echo "building dist/ost-cli_darwin_universal"; \
+		lipo -create -output dist/ost-cli_darwin_universal dist/ost-cli_darwin_arm64 dist/ost-cli_darwin_amd64; \
+		lipo -info dist/ost-cli_darwin_universal; \
 	fi
-	@test -f dist/ost-cli_darwin_arm64 || CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/ost-cli_darwin_arm64 ./cmd/ost-cli
-	@test -f dist/ost-cli_darwin_amd64 || CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/ost-cli_darwin_amd64 ./cmd/ost-cli
-	@echo "building dist/ost-cli_darwin_universal"
-	@lipo -create -output dist/ost-cli_darwin_universal dist/ost-cli_darwin_arm64 dist/ost-cli_darwin_amd64
-	@lipo -info dist/ost-cli_darwin_universal
 
 clean:
 	rm -rf ost-cli dist
