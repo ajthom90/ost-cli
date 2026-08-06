@@ -2,14 +2,6 @@
 
 This project uses a shared agent guide. **Read and follow [AGENTS.md](AGENTS.md)** for architecture, commands, conventions, release rules, and verification.
 
-## Quick start
-
-```bash
-make test
-make build
-./ost-cli --help
-```
-
 ## Pointers
 
 | Topic | Where |

@@ -11,7 +11,7 @@ Instructions for AI coding agents and automated assistants working in this repos
 | Module | `github.com/ajthom90/ost-cli` |
 | Binary | `ost-cli` (`cmd/ost-cli`) |
 | License | MIT |
-| Go | 1.22+ (see `go.mod`) |
+| Go | 1.25+ (see `go.mod`) |
 | Networking | stdlib `net/http`; multi-stream OST protocol |
 
 ## Layout

@@ -19,9 +19,7 @@ body:
     id: proposal
     attributes:
       label: Proposed solution
-      description: How might ost-cli help? Include flag/CLI ideas if relevant.
-    validations:
-      required: true
+      description: Optional — how might ost-cli help? Include flag/CLI ideas if relevant.
   - type: textarea
     id: alternatives
     attributes:

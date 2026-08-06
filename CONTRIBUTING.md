@@ -19,36 +19,33 @@ Be respectful and constructive. Harassment or bad-faith behavior is not welcome.
 
 Requirements:
 
-- Go 1.22 or newer
+- Go 1.25 or newer (see `go.mod`)
 - `make` (optional but recommended)
 
 ```bash
-git clone https://github.com/ajthom90/ost-cli.git
+# Clone your fork (or this repo directly if you have write access):
+git clone https://github.com/<your-username>/ost-cli.git
 cd ost-cli
 make test
 make build
 ./ost-cli --version
 ```
 
-Useful targets:
+Useful targets (plain `go` equivalents shown for environments without `make`):
 
-| Command | Purpose |
-|---------|---------|
-| `make test` | Run unit tests |
-| `make vet` | Run `go vet` |
-| `make build` | Build `ost-cli` for the host |
-| `make cross` | Cross-compile release targets into `dist/` |
+| Command | Without `make` | Purpose |
+|---------|----------------|---------|
+| `make test` | `go test ./...` | Run unit tests |
+| `make vet` | `go vet ./...` | Run `go vet` |
+| `make build` | `go build -o ost-cli ./cmd/ost-cli` | Build `ost-cli` for the host |
+| `make cross` | see `Makefile` | Cross-compile release targets into `dist/` |
 
 ## Coding guidelines
 
-- Keep PRs **small and focused** on one concern.
-- Match existing Go style and package layout (`cmd/`, `internal/…`).
-- Prefer the standard library; justify new dependencies in the PR.
-- Preserve CLI exit codes and flag names unless the PR intentionally changes them (document breaking changes clearly).
-- Add or update tests for bug fixes and new behavior.
-- Do not commit binaries, `dist/`, certificates, or secrets.
+The project's conventions — style, layout, dependencies, CLI flags, exit codes, TLS policy, and testing expectations — live in the [Conventions section of AGENTS.md](AGENTS.md#conventions) and apply to human and AI contributors alike. On top of those:
 
-AI-assisted contributors should follow [AGENTS.md](AGENTS.md).
+- Keep PRs **small and focused** on one concern.
+- Document intentional breaking changes (flags, exit codes) clearly in the PR.
 
 ## Testing
 
@@ -86,7 +83,7 @@ Use the issue templates:
 - **Bug report** — unexpected behavior with repro steps
 - **Feature request** — new capability or improvement
 
-Security-sensitive reports (e.g. credential handling, TLS bugs that should not be public) — contact the maintainer privately if possible rather than filing a public issue with exploit detail.
+Security-sensitive reports (e.g. credential handling, TLS bugs that should not be public) — report privately via [GitHub's private vulnerability reporting](https://github.com/ajthom90/ost-cli/security/advisories/new) rather than filing a public issue with exploit detail.
 
 ## Releases
 
