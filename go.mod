@@ -1,6 +1,6 @@
 module github.com/ajthom90/ost-cli
 
-go 1.26.5
+go 1.25.0
 
 require golang.org/x/term v0.45.0
 
