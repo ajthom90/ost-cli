@@ -161,6 +161,10 @@ make vet
 make build
 ```
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, coding guidelines, and how to open issues/PRs. AI assistants should follow [AGENTS.md](AGENTS.md).
+
 ## License
 
 [MIT](LICENSE) © 2026 Andrew J. Thom
