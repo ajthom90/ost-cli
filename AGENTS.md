@@ -55,6 +55,7 @@ Prefer `make test` and `make vet` before claiming work is done. Do not commit `d
 - Apple signing/notary secrets live only in GitHub Actions secrets — never commit `.p12`, `.p8`, or passwords.
 - Team ID in source/docs is public and OK; private keys are not.
 - Maintainer notes: [docs/macos-notarization-ci.md](docs/macos-notarization-ci.md).
+- Homebrew: personal tap [ajthom90/homebrew-tap](https://github.com/ajthom90/homebrew-tap); GoReleaser updates `Formula/ost-cli.rb` when `HOMEBREW_TAP_GITHUB_TOKEN` is set. See [docs/homebrew-tap.md](docs/homebrew-tap.md).
 
 ## Do not
 

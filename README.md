@@ -44,15 +44,13 @@ xattr -dr com.apple.quarantine ./ost-cli
 
 That should not be necessary for official release assets.
 
-### Homebrew (planned)
-
-A personal tap is planned after the first tagged release:
+### Homebrew
 
 ```bash
 brew install ajthom90/tap/ost-cli
 ```
 
-(Not available until the tap is published.)
+Tap repo: [ajthom90/homebrew-tap](https://github.com/ajthom90/homebrew-tap). Formulae update automatically on each `v*` release (maintainers: set `HOMEBREW_TAP_GITHUB_TOKEN` — see [docs/homebrew-tap.md](docs/homebrew-tap.md)).
 
 ### Build locally
 

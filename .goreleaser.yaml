@@ -62,6 +62,29 @@ archives:
 checksum:
   name_template: SHA256SUMS
 
+# Publish Formula to https://github.com/ajthom90/homebrew-tap on each release.
+# Requires HOMEBREW_TAP_GITHUB_TOKEN (PAT with contents:write on homebrew-tap).
+brews:
+  - name: ost-cli
+    repository:
+      owner: ajthom90
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: "https://github.com/ajthom90/ost-cli"
+    description: "CLI speed test client for OpenSpeedTest servers"
+    license: MIT
+    # Skip tap push when the PAT secret is not configured (release assets still publish).
+    skip_upload: '{{ not (isEnvSet "HOMEBREW_TAP_GITHUB_TOKEN") }}'
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+    commit_msg_template: "Brew formula update for {{ .ProjectName }} version {{ .Tag }}"
+    install: |
+      bin.install "ost-cli"
+    test: |
+      assert_match version.to_s, shell_output("#{bin}/ost-cli --version")
+
 changelog:
   sort: asc
   filters:
