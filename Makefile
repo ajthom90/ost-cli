@@ -9,7 +9,9 @@ TARGETS := \
 	x86_64-pc-windows-gnu \
 	aarch64-pc-windows-gnullvm \
 	x86_64-apple-darwin \
-	aarch64-apple-darwin
+	aarch64-apple-darwin \
+	armv7-unknown-linux-musleabihf \
+	x86_64-unknown-freebsd
 
 export OST_CLI_VERSION := $(VERSION)
 export MACOSX_DEPLOYMENT_TARGET ?= 11.0

@@ -181,6 +181,8 @@ Cargo.toml, Cargo.lock
 | macOS (universal, signed + notarized, min 11.0) | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `ost-cli_darwin_all.zip` |
 | Linux amd64 / arm64 (static) | `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` | `ost-cli_linux_amd64.tar.gz` / `ost-cli_linux_arm64.tar.gz` |
 | Windows amd64 / arm64 | `x86_64-pc-windows-gnu` / `aarch64-pc-windows-gnullvm` | `ost-cli_windows_amd64.zip` / `ost-cli_windows_arm64.zip` |
+| Linux armv7 (static) | `armv7-unknown-linux-musleabihf` | `ost-cli_linux_armv7.tar.gz` |
+| FreeBSD amd64 | `x86_64-unknown-freebsd` | `ost-cli_freebsd_amd64.tar.gz` |
 
 - **CI:** `cargo fmt --check`, `clippy -D warnings`, `cargo test` on Linux/macOS/Windows; GoReleaser snapshot build.
 - **Release:** tag `v*` → GitHub Release with the archives + `SHA256SUMS`; Homebrew tap formula updated.
@@ -210,7 +212,7 @@ brew install ajthom90/tap/ost-cli
 - Unit tests: URL normalization, Mbps math, jitter, JSON shape, flag validation.
 - Protocol and TLS tests against an in-process HTTP/HTTPS stand-in server (`src/ost/testserver.rs`, self-signed certs via `rcgen`).
 - Integration (manual / optional CI if network allows): three servers above — trusted HTTPS, self-signed (`-k`/`-y`/refuse), HTTP.
-- Cross-compile smoke: all six Rust targets produce binaries (`make cross`, GoReleaser snapshot in CI).
+- Cross-compile smoke: all eight Rust targets produce binaries (`make cross`, GoReleaser snapshot in CI).
 
 ## Open decisions resolved
 
