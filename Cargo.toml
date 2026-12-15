@@ -1,0 +1,32 @@
+[package]
+name = "ost-cli"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "CLI speed test client for OpenSpeedTest servers"
+license = "MIT"
+repository = "https://github.com/ajthom90/ost-cli"
+publish = false
+
+[[bin]]
+name = "ost-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+ctrlc = { version = "3.5.4", features = ["termination"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+time = { version = "0.3.55", features = ["formatting"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+x509-parser = "0.18.1"
+
+[dev-dependencies]
+rcgen = { version = "0.14.7", default-features = false, features = ["ring", "pem"] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
