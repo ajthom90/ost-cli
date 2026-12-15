@@ -119,10 +119,11 @@ fn handshake(
     let other = |m: String| HandshakeError::Other(m);
     let addr = format!("{}:{}", base.hostname(), base.port());
     let host_port = (base.hostname(), base.port());
-    let addrs: Vec<_> = host_port
+    let resolved: Vec<_> = host_port
         .to_socket_addrs()
         .map_err(|e| other(format!("dial tcp {addr}: {e}")))?
         .collect();
+    let addrs = crate::ost::order_addrs(&resolved);
     let mut last = None;
     let mut tcp = None;
     for a in addrs {
@@ -144,21 +145,18 @@ fn handshake(
             last.map_or_else(|| "i/o timeout".to_string(), |e| e.to_string())
         ))
     })?;
-    let io_timeout = deadline
-        .saturating_duration_since(Instant::now())
-        .min(DIAL_TIMEOUT);
-    let io_timeout = if io_timeout.is_zero() {
-        Duration::from_millis(1)
-    } else {
-        io_timeout
-    };
-    let _ = tcp.set_read_timeout(Some(io_timeout));
-    let _ = tcp.set_write_timeout(Some(io_timeout));
-
     let name = ServerName::try_from(base.hostname().to_string())
         .map_err(|e| other(format!("invalid server name {:?}: {e}", base.hostname())))?;
     let mut conn = ClientConnection::new(config, name).map_err(|e| other(format!("tls: {e}")))?;
     while conn.is_handshaking() {
+        // Re-arm the socket timeouts each round so a server trickling bytes
+        // cannot stretch the probe past its overall deadline.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(other(format!("tls handshake with {addr}: i/o timeout")));
+        }
+        let _ = tcp.set_read_timeout(Some(remaining.min(DIAL_TIMEOUT)));
+        let _ = tcp.set_write_timeout(Some(remaining.min(DIAL_TIMEOUT)));
         if let Err(e) = conn.complete_io(&mut tcp) {
             let tls_err = e
                 .get_ref()

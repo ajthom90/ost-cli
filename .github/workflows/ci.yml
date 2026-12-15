@@ -42,10 +42,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Pinned: a new zig can break cargo-zigbuild before it catches up.
       - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
 
       - name: Install cargo-zigbuild
-        run: cargo install --locked cargo-zigbuild
+        run: cargo install --locked cargo-zigbuild --version 0.25.0
 
       - uses: Swatinem/rust-cache@v2
 

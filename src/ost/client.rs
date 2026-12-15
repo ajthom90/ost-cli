@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -76,7 +77,8 @@ impl Default for ClientConfig {
     }
 }
 
-/// Talks to an OpenSpeedTest server.
+/// Talks to an OpenSpeedTest server. Cheap to clone (the connection pool is shared).
+#[derive(Clone)]
 pub struct Client {
     pub(crate) agent: ureq::Agent,
     pub(crate) base: BaseUrl,
@@ -84,6 +86,16 @@ pub struct Client {
 
 /// Size of the scratch buffer used to drain response bodies.
 const READ_BUF: usize = 64 * 1024;
+
+/// Upper bound for one connectivity-check or ping request.
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a phase waits for its workers to notice cancellation before
+/// abandoning any that are stuck in a blocking network call.
+pub(crate) const CANCEL_GRACE: Duration = Duration::from_millis(250);
+
+/// How often waiting code re-checks the cancellation flag.
+const POLL: Duration = Duration::from_millis(10);
 
 impl Client {
     pub fn new(base: BaseUrl, cfg: &ClientConfig) -> Self {
@@ -130,6 +142,9 @@ impl Client {
             .header("Cache-Control", "no-cache")
             .header("Pragma", "no-cache")
             .header("Range", "bytes=0-0")
+            .config()
+            .timeout_global(Some(PROBE_TIMEOUT))
+            .build()
             .call()
     }
 
@@ -155,11 +170,14 @@ impl Client {
         if cancel.is_cancelled() {
             return Err(wrap(Error::Cancelled));
         }
-        let mut resp = self
-            .get_probe(&self.url("/downloading", 0))
-            .map_err(|e| wrap(e.into()))?;
-        let status = resp.status();
-        drain(resp.body_mut(), || cancel.is_cancelled()).map_err(|e| wrap(e.into()))?;
+        let (client, url, stop) = (self.clone(), self.url("/downloading", 0), cancel.clone());
+        let status = interruptible(cancel, move || -> Result<_, Error> {
+            let mut resp = client.get_probe(&url)?;
+            drain(resp.body_mut(), || stop.is_cancelled())?;
+            Ok(resp.status())
+        })
+        .and_then(|r| r)
+        .map_err(wrap)?;
         if !status.is_success() {
             return Err(Error::msg(format!(
                 "connectivity check: unexpected status {}",
@@ -227,12 +245,63 @@ impl Client {
             }
         }
 
+        // An interrupted run is not a clean success, even if every phase that
+        // ran produced a (truncated) result.
+        if cancel.is_cancelled() && errs.is_empty() {
+            errs.push(Error::Cancelled);
+        }
+
         let err = match errs.len() {
             0 => None,
             1 => errs.pop(),
             _ => Some(Error::Multi(errs)),
         };
         (res, err)
+    }
+}
+
+/// Runs `f` on a helper thread and waits for it, giving up when `cancel` is set.
+///
+/// ureq's blocking calls cannot be interrupted, so a request to a stalled
+/// server would otherwise ignore Ctrl-C until its timeout. On cancel the helper
+/// thread is abandoned (it ends with its timeout or with the process).
+pub(crate) fn interruptible<T: Send + 'static>(
+    cancel: &Cancel,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    loop {
+        match rx.recv_timeout(POLL) {
+            Ok(v) => return Ok(v),
+            Err(RecvTimeoutError::Timeout) if cancel.is_cancelled() => {
+                return Err(Error::Cancelled);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Error::msg("worker thread panicked"));
+            }
+        }
+    }
+}
+
+/// Waits for phase workers to finish. After cancellation, waits at most
+/// [`CANCEL_GRACE`] and then abandons workers stuck in a blocking call.
+pub(crate) fn join_workers(handles: Vec<std::thread::JoinHandle<()>>, cancel: &Cancel) {
+    let mut cancelled_at: Option<Instant> = None;
+    while !handles.iter().all(|h| h.is_finished()) {
+        if cancel.is_cancelled() {
+            let t = *cancelled_at.get_or_insert_with(Instant::now);
+            if t.elapsed() >= CANCEL_GRACE {
+                return;
+            }
+        }
+        std::thread::sleep(POLL);
+    }
+    for h in handles {
+        let _ = h.join();
     }
 }
 
@@ -262,7 +331,14 @@ impl Resolver for CachingResolver {
         if let Some(addrs) = self.cache.lock().unwrap().get(&key) {
             return Ok(addrs.clone());
         }
-        let addrs = self.inner.resolve(uri, config, timeout)?;
+        let resolved = self.inner.resolve(uri, config, timeout)?;
+        // Put the address family that actually connects first, so a host with
+        // a dead IPv6 route does not stall every new connection.
+        let ordered = super::dial::order_addrs(&resolved);
+        let mut addrs = resolved.clone();
+        for (slot, a) in addrs.iter_mut().zip(ordered) {
+            *slot = a;
+        }
         self.cache.lock().unwrap().insert(key, addrs.clone());
         Ok(addrs)
     }
@@ -441,6 +517,84 @@ mod tests {
             .download(&Cancel::new(), 1, Duration::from_millis(100))
             .unwrap();
         assert!(dl.bytes >= 64 * 1024, "{dl:?}");
+    }
+
+    fn cancel_after(cancel: &Cancel, ms: u64) {
+        let c = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            c.cancel();
+        });
+    }
+
+    #[test]
+    fn cancel_unblocks_check_on_stalled_server() {
+        let srv = crate::ost::testserver::StallServer::start();
+        let c = Client::new(
+            parse_server_url(&srv.url()).unwrap(),
+            &ClientConfig::default(),
+        );
+        let cancel = Cancel::new();
+        cancel_after(&cancel, 100);
+        let t = Instant::now();
+        let (_, err) = c.run(&cancel, &Options::default());
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        assert_eq!(
+            err.unwrap().to_string(),
+            "connectivity check failed: interrupted"
+        );
+    }
+
+    #[test]
+    fn cancel_unblocks_download_on_stalled_server() {
+        let srv = crate::ost::testserver::StallServer::start();
+        let c = Client::new(
+            parse_server_url(&srv.url()).unwrap(),
+            &ClientConfig::default(),
+        );
+        let cancel = Cancel::new();
+        cancel_after(&cancel, 100);
+        let t = Instant::now();
+        let err = c.download(&cancel, 3, Duration::from_secs(30)).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        assert!(matches!(err, Error::Cancelled), "{err:?}");
+    }
+
+    #[test]
+    fn probe_times_out_on_stalled_server() {
+        let srv = crate::ost::testserver::StallServer::start();
+        let c = Client::new(
+            parse_server_url(&srv.url()).unwrap(),
+            &ClientConfig::default(),
+        );
+        let t = Instant::now();
+        let err = c.check(&Cancel::new()).unwrap_err();
+        let took = t.elapsed();
+        assert!(
+            took >= PROBE_TIMEOUT && took < PROBE_TIMEOUT + Duration::from_secs(2),
+            "{took:?}"
+        );
+        assert!(
+            err.to_string().starts_with("connectivity check failed: "),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn interrupted_run_is_an_error_even_with_results() {
+        let srv = TestServer::start();
+        let opt = Options {
+            connections: 2,
+            duration: Duration::from_secs(30),
+            ping_samples: 1,
+            skip_upload: true,
+            ..Default::default()
+        };
+        let cancel = Cancel::new();
+        cancel_after(&cancel, 300);
+        let (res, err) = client(&srv).run(&cancel, &opt);
+        assert!(res.download.is_some(), "{res:?}");
+        assert!(matches!(err, Some(Error::Cancelled)), "{err:?}");
     }
 
     #[test]

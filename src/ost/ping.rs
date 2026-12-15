@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::client::{Cancel, Client, drain, status_text};
+use super::client::{Cancel, Client, drain, interruptible, status_text};
 use super::error::Error;
 use super::math::{jitter_ms, mean_latency_ms};
 use super::types::PingResult;
@@ -17,30 +17,35 @@ impl Client {
                 last_err = Some(Error::Cancelled);
                 break;
             }
-            let url = self.url("/downloading", i as u64);
-            let start = Instant::now();
-            let mut resp = match self.get_probe(&url) {
-                Ok(r) => r,
+            let (client, url, stop) = (
+                self.clone(),
+                self.url("/downloading", i as u64),
+                cancel.clone(),
+            );
+            // Timed on the helper thread so the hand-off is not measured.
+            let sample = interruptible(cancel, move || -> Result<_, Error> {
+                let start = Instant::now();
+                let mut resp = client.get_probe(&url)?;
+                let elapsed = start.elapsed();
+                // Drain so the connection is reused for the next sample.
+                drain(resp.body_mut(), || stop.is_cancelled())?;
+                Ok((elapsed, resp.status()))
+            });
+            match sample {
                 Err(e) => {
-                    last_err = Some(e.into());
-                    continue;
+                    // Cancelled while waiting.
+                    last_err = Some(e);
+                    break;
                 }
-            };
-            let elapsed = start.elapsed();
-            let status = resp.status();
-            // Drain so the connection is reused for the next sample.
-            if let Err(e) = drain(resp.body_mut(), || cancel.is_cancelled()) {
-                last_err = Some(e.into());
-                continue;
+                Ok(Err(e)) => last_err = Some(e),
+                Ok(Ok((_, status))) if !status.is_success() => {
+                    last_err = Some(Error::msg(format!(
+                        "unexpected status {}",
+                        status_text(status)
+                    )));
+                }
+                Ok(Ok((elapsed, _))) => durations.push(elapsed),
             }
-            if !status.is_success() {
-                last_err = Some(Error::msg(format!(
-                    "unexpected status {}",
-                    status_text(status)
-                )));
-                continue;
-            }
-            durations.push(elapsed);
         }
 
         if durations.is_empty() {

@@ -192,3 +192,26 @@ impl TlsTestServer {
         format!("https://127.0.0.1:{}", self.port)
     }
 }
+
+/// Accepts connections and never answers (a stalled server).
+pub(crate) struct StallServer {
+    port: u16,
+}
+
+impl StallServer {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+        StallServer { port }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
