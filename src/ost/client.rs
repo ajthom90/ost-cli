@@ -1,9 +1,12 @@
+use std::collections::HashMap;
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ureq::tls::{RootCerts, TlsConfig};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use super::error::Error;
 use super::types::TestResult;
@@ -89,15 +92,19 @@ impl Client {
             .disable_verification(cfg.insecure)
             .unversioned_rustls_crypto_provider(crate::tlsutil::crypto_provider())
             .build();
-        let agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .user_agent(cfg.user_agent.as_str())
             .timeout_connect(Some(Duration::from_secs(10)))
             .max_idle_connections(64)
             .max_idle_connections_per_host(32)
             .tls_config(tls)
-            .build()
-            .new_agent();
+            .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            DefaultConnector::default(),
+            CachingResolver::default(),
+        );
         Client { agent, base }
     }
 
@@ -210,6 +217,38 @@ impl Client {
             _ => Some(Error::Multi(errs)),
         };
         (res, err)
+    }
+}
+
+/// Resolves each host once per client.
+///
+/// ureq resolves the host name before every request, even when it then reuses a
+/// pooled connection. That added ~0.5-1 ms of DNS time to every ping sample
+/// (Go's transport reuses idle connections without resolving).
+#[derive(Debug, Default)]
+struct CachingResolver {
+    inner: DefaultResolver,
+    cache: Mutex<HashMap<String, ResolvedSocketAddrs>>,
+}
+
+impl Resolver for CachingResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let key = format!(
+            "{}://{}",
+            uri.scheme_str().unwrap_or(""),
+            uri.authority().map_or("", |a| a.as_str())
+        );
+        if let Some(addrs) = self.cache.lock().unwrap().get(&key) {
+            return Ok(addrs.clone());
+        }
+        let addrs = self.inner.resolve(uri, config, timeout)?;
+        self.cache.lock().unwrap().insert(key, addrs.clone());
+        Ok(addrs)
     }
 }
 
