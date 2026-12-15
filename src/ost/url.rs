@@ -67,12 +67,12 @@ pub fn parse_server_url(raw: &str) -> Result<BaseUrl, UrlError> {
             "invalid server URL: invalid host {host:?}"
         )));
     }
-    if let Some(port) = port_part(host) {
-        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
-            return Err(UrlError(format!(
-                "invalid server URL: invalid port {port:?}"
-            )));
-        }
+    if let Some(port) = port_part(host)
+        && (port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err(UrlError(format!(
+            "invalid server URL: invalid port {port:?}"
+        )));
     }
 
     let prefix = path.trim_end_matches('/').to_string();
