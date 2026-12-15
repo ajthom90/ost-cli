@@ -68,7 +68,7 @@ pub fn parse_server_url(raw: &str) -> Result<BaseUrl, UrlError> {
         )));
     }
     if let Some(port) = port_part(host)
-        && (port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()))
+        && (!port.chars().all(|c| c.is_ascii_digit()) || port.parse::<u16>().is_err())
     {
         return Err(UrlError(format!(
             "invalid server URL: invalid port {port:?}"
@@ -182,5 +182,9 @@ mod tests {
     #[test]
     fn bad_port() {
         assert!(parse_server_url("http://h:abc").is_err());
+        assert!(parse_server_url("http://h:").is_err());
+        assert!(parse_server_url("http://h:99999").is_err());
+        assert!(parse_server_url("http://h:65536").is_err());
+        assert_eq!(parse_server_url("http://h:65535").unwrap().port(), 65535);
     }
 }

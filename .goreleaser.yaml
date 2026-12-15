@@ -4,7 +4,6 @@ project_name: ost-cli
 
 before:
   hooks:
-    - rustup default stable
     - rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm x86_64-apple-darwin aarch64-apple-darwin
     - cargo fetch --locked
 
