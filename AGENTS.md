@@ -49,6 +49,7 @@ Prefer `make test` and `make vet` before claiming work is done. Do not commit `t
 - **TLS:** verify by default; interactive prompt on failure; `-k` / `-y` for automation; never persist trust stores unless explicitly designed.
 - **Throughput:** raw Mbps = bytes×8 / seconds / 1e6 (no overhead compensation unless a feature requests it).
 - **OpenSpeedTest endpoints:** `GET …/downloading`, `POST …/upload` relative to server base URL; multi-stream default 6 connections.
+- **Probes:** the connectivity check and ping samples send `Range: bytes=0-0` (the payload is ~30 MB); ping is time-to-headers on a reused connection, with DNS cached per client. Only the download phase fetches the full payload.
 
 ## Releases
 
