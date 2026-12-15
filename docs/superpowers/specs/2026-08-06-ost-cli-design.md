@@ -126,6 +126,8 @@ Wall-clock from phase start to phase end. **No overhead compensation in v1** (ra
 - Default 6 connections; discard download data; reuse upload buffers.
 - Prefer not advertising compression that would distort measurement.
 - Ctrl+C / SIGTERM stops the run and reports what was measured (exit 4 if a phase completed); a second Ctrl+C exits immediately (130).
+  Blocking network calls are run on threads that are abandoned on cancel, so a stalled server cannot delay the exit; connectivity check and ping requests also time out after 10 s.
+- Dual-stack hosts: the IPv6 and IPv4 addresses are raced once per run (250 ms head start for the resolver's first choice) and the family that connects is used first.
 - Dial timeout ~10s; phase duration + 5s grace bounds each in-flight request.
 - Download reads stop at the phase deadline (the Go version kept reading in-flight bodies, overrunning by up to the grace period).
 - Connectivity check and ping fetch one byte (`Range: bytes=0-0`) instead of the ~30 MB payload; servers that ignore `Range` still work. DNS is resolved once per run so ping samples exclude name resolution.
