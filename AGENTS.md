@@ -53,7 +53,7 @@ Prefer `make test` and `make vet` before claiming work is done. Do not commit `t
 
 ## Releases
 
-- Tags `v*` trigger GoReleaser's Rust builder via cargo-zigbuild on a macOS runner (see `.github/workflows/release.yml`, `.goreleaser.yaml`). Linux is static musl; macOS minimum is 11.0 (`MACOSX_DEPLOYMENT_TARGET`).
+- Tags `v*` trigger GoReleaser's Rust builder via cargo-zigbuild on a macOS runner (see `.github/workflows/release.yml`, `.goreleaser.yaml`). Targets: Linux amd64/arm64/armv7 (static musl), Windows amd64/arm64, FreeBSD amd64, macOS universal (minimum 11.0 via `MACOSX_DEPLOYMENT_TARGET`).
 - macOS: universal binary (arm64+amd64), signed + notarized, shipped as `ost-cli_darwin_all.zip`.
 - Apple signing/notary secrets live only in GitHub Actions secrets — never commit `.p12`, `.p8`, or passwords.
 - Team ID in source/docs is public and OK; private keys are not.

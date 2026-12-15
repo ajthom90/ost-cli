@@ -4,7 +4,7 @@ project_name: ost-cli
 
 before:
   hooks:
-    - rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm x86_64-apple-darwin aarch64-apple-darwin
+    - rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm x86_64-apple-darwin aarch64-apple-darwin armv7-unknown-linux-musleabihf x86_64-unknown-freebsd
     - cargo fetch --locked
 
 # Rust builds via cargo-zigbuild. Linux binaries are static (musl).
@@ -28,6 +28,10 @@ builds:
       - aarch64-pc-windows-gnullvm
       - x86_64-apple-darwin
       - aarch64-apple-darwin
+      # Raspberry Pi / routers on a 32-bit OS
+      - armv7-unknown-linux-musleabihf
+      # FreeBSD, pfSense, OPNsense
+      - x86_64-unknown-freebsd
 
 # Merge darwin/amd64 + darwin/arm64 into one universal (lipo-style) binary.
 # replace: true drops single-arch Darwin artifacts so releases ship one macOS build.
@@ -59,7 +63,7 @@ archives:
   - formats: [tar.gz]
     # darwin universal uses Arch=all → ost-cli_darwin_all.zip
     name_template: >-
-      {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}
+      {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}
     format_overrides:
       - goos: windows
         formats: [zip]

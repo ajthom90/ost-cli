@@ -20,6 +20,8 @@ Download the asset for your OS from the [Releases](https://github.com/ajthom90/o
 |----------|--------|
 | **macOS** 11+ (Apple Silicon + Intel) | `ost-cli_darwin_all.zip` |
 | Linux amd64 / arm64 (static, any distro) | `ost-cli_linux_amd64.tar.gz` / `ost-cli_linux_arm64.tar.gz` |
+| Linux armv7 (Raspberry Pi and routers on a 32-bit OS) | `ost-cli_linux_armv7.tar.gz` |
+| FreeBSD amd64 (incl. pfSense, OPNsense) | `ost-cli_freebsd_amd64.tar.gz` |
 | Windows amd64 / arm64 | `ost-cli_windows_amd64.zip` / `ost-cli_windows_arm64.zip` |
 
 #### macOS: signed & notarized
@@ -67,7 +69,7 @@ Cross-compile all release targets:
 make cross
 ```
 
-Produces binaries under `dist/` for Windows, macOS, and Linux (amd64 + arm64). Needs [zig](https://ziglang.org/) and [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) plus the targets from `rustup target add` (see `Makefile`). The macOS targets build only on macOS; with Xcode CLT it also builds `ost-cli_darwin_universal`.
+Produces binaries under `dist/` for every release target: Windows and Linux (amd64 + arm64), Linux armv7, FreeBSD amd64, and macOS. Needs [zig](https://ziglang.org/) and [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) plus the targets from `rustup target add` (see `Makefile`). The macOS targets build only on macOS; with Xcode CLT it also builds `ost-cli_darwin_universal`.
 
 ### Automated releases
 
