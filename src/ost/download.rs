@@ -49,7 +49,10 @@ impl Client {
                         };
                         let status = resp.status();
                         if !status.is_success() {
-                            record(Error::msg(format!("download status {}", status_text(status))));
+                            record(Error::msg(format!(
+                                "download status {}",
+                                status_text(status)
+                            )));
                             return;
                         }
                         match drain(resp.body_mut(), stop) {

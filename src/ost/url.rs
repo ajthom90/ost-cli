@@ -55,16 +55,23 @@ pub fn parse_server_url(raw: &str) -> Result<BaseUrl, UrlError> {
         None => (rest, ""),
     };
     // Userinfo is not used by OpenSpeedTest; strip it from the host.
-    let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
     if host.is_empty() {
         return Err(UrlError("server URL must include a host".into()));
     }
     if host.chars().any(|c| c.is_whitespace()) {
-        return Err(UrlError(format!("invalid server URL: invalid host {host:?}")));
+        return Err(UrlError(format!(
+            "invalid server URL: invalid host {host:?}"
+        )));
     }
     if let Some(port) = port_part(host) {
         if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
-            return Err(UrlError(format!("invalid server URL: invalid port {port:?}")));
+            return Err(UrlError(format!(
+                "invalid server URL: invalid port {port:?}"
+            )));
         }
     }
 
@@ -127,7 +134,10 @@ mod tests {
         let b = parse_server_url("http://192.168.0.103:3000/").unwrap();
         assert_eq!(b.scheme, "http");
         assert_eq!(b.host, "192.168.0.103:3000");
-        assert_eq!(b.endpoint("/downloading"), "http://192.168.0.103:3000/downloading");
+        assert_eq!(
+            b.endpoint("/downloading"),
+            "http://192.168.0.103:3000/downloading"
+        );
         assert_eq!(b.hostname(), "192.168.0.103");
         assert_eq!(b.port(), 3000);
     }

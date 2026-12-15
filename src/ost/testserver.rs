@@ -18,15 +18,24 @@ const PAYLOAD: usize = 64 * 1024;
 
 impl TestServer {
     pub fn start() -> Self {
-        Self::spawn(Behavior { download_status: 200, upload_status: 200 })
+        Self::spawn(Behavior {
+            download_status: 200,
+            upload_status: 200,
+        })
     }
 
     pub fn start_with_status(status: u16) -> Self {
-        Self::spawn(Behavior { download_status: status, upload_status: status })
+        Self::spawn(Behavior {
+            download_status: status,
+            upload_status: status,
+        })
     }
 
     pub fn start_with_upload_status(status: u16) -> Self {
-        Self::spawn(Behavior { download_status: 200, upload_status: status })
+        Self::spawn(Behavior {
+            download_status: 200,
+            upload_status: status,
+        })
     }
 
     fn spawn(b: Behavior) -> Self {
@@ -48,7 +57,7 @@ impl TestServer {
 }
 
 /// Serves requests on one connection until the client closes it.
-pub(crate) fn handle<S: Read + Write>(stream: S, b: Behavior) -> std::io::Result<()> {
+fn handle<S: Read + Write>(stream: S, b: Behavior) -> std::io::Result<()> {
     let mut r = BufReader::new(stream);
     loop {
         let mut line = String::new();
@@ -72,9 +81,13 @@ pub(crate) fn handle<S: Read + Write>(stream: S, b: Behavior) -> std::io::Result
                 }
             }
         }
-        std::io::copy(&mut (&mut r).take(content_length as u64), &mut std::io::sink())?;
+        std::io::copy(
+            &mut (&mut r).take(content_length as u64),
+            &mut std::io::sink(),
+        )?;
 
-        let (status, body): (u16, Vec<u8>) = if path.starts_with("/downloading") && method == "GET" {
+        let (status, body): (u16, Vec<u8>) = if path.starts_with("/downloading") && method == "GET"
+        {
             (b.download_status, vec![b'x'; PAYLOAD])
         } else if path.starts_with("/upload") && method == "POST" {
             (b.upload_status, Vec::new())
@@ -88,13 +101,61 @@ pub(crate) fn handle<S: Read + Write>(stream: S, b: Behavior) -> std::io::Result
             _ => "Status",
         };
         let w = r.get_mut();
-        write!(w, "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\n\r\n", body.len())?;
+        write!(
+            w,
+            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )?;
         w.write_all(&body)?;
         w.flush()?;
     }
 }
 
-#[allow(dead_code)]
-pub(crate) fn handle_ok<S: Read + Write>(stream: S) -> std::io::Result<()> {
-    handle(stream, Behavior { download_status: 200, upload_status: 200 })
+/// HTTPS variant of [`TestServer`] with a fresh self-signed certificate for
+/// `localhost` / `127.0.0.1`.
+pub(crate) struct TlsTestServer {
+    port: u16,
+}
+
+impl TlsTestServer {
+    pub fn start() -> Self {
+        use std::sync::Arc;
+        let ck = rcgen::generate_simple_self_signed(vec![
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+        ])
+        .unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(ck.signing_key.serialize_der().into());
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(crate::tlsutil::crypto_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![ck.cert.der().clone()], key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for tcp in listener.incoming().flatten() {
+                let config = config.clone();
+                thread::spawn(move || {
+                    let conn = rustls::ServerConnection::new(config).unwrap();
+                    let stream = rustls::StreamOwned::new(conn, tcp);
+                    let _ = handle(
+                        stream,
+                        Behavior {
+                            download_status: 200,
+                            upload_status: 200,
+                        },
+                    );
+                });
+            }
+        });
+        TlsTestServer { port }
+    }
+
+    pub fn url(&self) -> String {
+        format!("https://127.0.0.1:{}", self.port)
+    }
 }

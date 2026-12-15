@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io::{BufRead, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -16,26 +16,20 @@ use crate::ost::BaseUrl;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The rustls crypto provider: ring.
+/// The rustls crypto provider used for every connection: ring.
 ///
 /// rustls deprecates ring's provider because it lacks post-quantum key exchange.
 /// That is irrelevant for a LAN speed test, and ring cross-compiles to every
 /// release target without cmake (unlike aws-lc-rs).
-#[allow(deprecated)]
-fn ring_provider() -> CryptoProvider {
-    rustls::crypto::ring::default_provider()
-}
-
-/// Installs the process-wide rustls crypto provider. Safe to call repeatedly.
-pub fn install_crypto_provider() {
-    let _ = ring_provider().install_default();
-}
-
-fn provider() -> Arc<CryptoProvider> {
-    install_crypto_provider();
-    CryptoProvider::get_default()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(ring_provider()))
+pub fn crypto_provider() -> Arc<CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
+    PROVIDER
+        .get_or_init(|| {
+            #[allow(deprecated)]
+            let p = rustls::crypto::ring::default_provider();
+            Arc::new(p)
+        })
+        .clone()
 }
 
 /// Summary of the server's leaf certificate, for the warning text.
@@ -92,7 +86,7 @@ pub fn probe_tls(base: &BaseUrl, timeout: Duration) -> Result<(), ProbeError> {
         return Ok(());
     }
     let deadline = Instant::now() + timeout;
-    let config = ClientConfig::builder_with_provider(provider())
+    let config = ClientConfig::builder_with_provider(crypto_provider())
         .with_safe_default_protocol_versions()
         .and_then(|b| b.with_platform_verifier())
         .map_err(|e| ProbeError::Other(format!("tls setup: {e}")))?
@@ -117,7 +111,11 @@ enum HandshakeError {
     Other(String),
 }
 
-fn handshake(base: &BaseUrl, config: Arc<ClientConfig>, deadline: Instant) -> Result<(), HandshakeError> {
+fn handshake(
+    base: &BaseUrl,
+    config: Arc<ClientConfig>,
+    deadline: Instant,
+) -> Result<(), HandshakeError> {
     let other = |m: String| HandshakeError::Other(m);
     let addr = format!("{}:{}", base.hostname(), base.port());
     let host_port = (base.hostname(), base.port());
@@ -146,8 +144,14 @@ fn handshake(base: &BaseUrl, config: Arc<ClientConfig>, deadline: Instant) -> Re
             last.map_or_else(|| "i/o timeout".to_string(), |e| e.to_string())
         ))
     })?;
-    let io_timeout = deadline.saturating_duration_since(Instant::now()).min(DIAL_TIMEOUT);
-    let io_timeout = if io_timeout.is_zero() { Duration::from_millis(1) } else { io_timeout };
+    let io_timeout = deadline
+        .saturating_duration_since(Instant::now())
+        .min(DIAL_TIMEOUT);
+    let io_timeout = if io_timeout.is_zero() {
+        Duration::from_millis(1)
+    } else {
+        io_timeout
+    };
     let _ = tcp.set_read_timeout(Some(io_timeout));
     let _ = tcp.set_write_timeout(Some(io_timeout));
 
@@ -167,7 +171,7 @@ fn handshake(base: &BaseUrl, config: Arc<ClientConfig>, deadline: Instant) -> Re
             });
         }
     }
-    let _ = conn.send_close_notify();
+    conn.send_close_notify();
     let _ = conn.complete_io(&mut tcp);
     Ok(())
 }
@@ -205,7 +209,12 @@ impl ServerCertVerifier for CapturingVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
     }
 
     fn verify_tls13_signature(
@@ -214,16 +223,23 @@ impl ServerCertVerifier for CapturingVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider.signature_verification_algorithms.supported_schemes()
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
 fn capture_peer_cert(base: &BaseUrl, deadline: Instant) -> Option<PeerCert> {
-    let provider = provider();
+    let provider = crypto_provider();
     let verifier = Arc::new(CapturingVerifier {
         provider: provider.clone(),
         leaf: Mutex::new(None),
@@ -259,7 +275,10 @@ pub fn parse_peer_cert(der: &[u8]) -> Option<PeerCert> {
 
 /// Multi-line warning for stderr.
 pub fn format_cert_warning(cf: &CertFailure) -> String {
-    let mut s = format!("WARNING: TLS certificate verification failed for {}\n", cf.url);
+    let mut s = format!(
+        "WARNING: TLS certificate verification failed for {}\n",
+        cf.url
+    );
     if !cf.reason.is_empty() {
         s += &format!("  reason: {}\n", cf.reason);
     }
@@ -362,11 +381,32 @@ mod tests {
 
     #[test]
     fn probe_connection_refused_is_not_cert_error() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let b = parse_server_url(&format!("https://127.0.0.1:{port}")).unwrap();
         match probe_tls(&b, Duration::from_secs(5)) {
             Err(ProbeError::Other(m)) => assert!(m.starts_with("dial tcp"), "{m}"),
             other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn probe_self_signed_reports_cert_failure() {
+        let srv = crate::ost::testserver::TlsTestServer::start();
+        let b = parse_server_url(&srv.url()).unwrap();
+        match probe_tls(&b, Duration::from_secs(10)) {
+            Err(ProbeError::Cert(cf)) => {
+                assert_eq!(cf.url, srv.url());
+                assert!(cf.reason.contains("certificate"), "{}", cf.reason);
+                let peer = cf.peer.clone().expect("peer certificate captured");
+                assert!(!peer.subject.is_empty());
+                assert!(peer.not_after.ends_with('Z'), "{}", peer.not_after);
+                assert!(format_cert_warning(&cf).contains("  subject: "));
+            }
+            other => panic!("expected cert failure, got {other:?}"),
         }
     }
 }

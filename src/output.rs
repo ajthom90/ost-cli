@@ -155,7 +155,11 @@ mod tests {
             scheme: "http".into(),
             // 2026-08-06T12:00:00Z
             started_at: UNIX_EPOCH + Duration::from_secs(1_786_017_600),
-            ping: PingResult { latency_ms: 2.41, jitter_ms: 0.18, samples: 10 },
+            ping: PingResult {
+                latency_ms: 2.41,
+                jitter_ms: 0.18,
+                samples: 10,
+            },
             download: Some(PhaseResult {
                 bytes: 100_000_000,
                 elapsed: sec,
