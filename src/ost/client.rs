@@ -1,0 +1,414 @@
+use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ureq::tls::{RootCerts, TlsConfig};
+
+use super::error::Error;
+use super::types::TestResult;
+use super::url::BaseUrl;
+
+/// User-Agent used when none is configured.
+pub const DEFAULT_USER_AGENT: &str = "ost-cli/dev";
+
+/// A shared cancellation flag (set by the Ctrl-C / SIGTERM handler).
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Options for a full [`Client::run`].
+pub struct Options {
+    pub connections: usize,
+    pub duration: Duration,
+    pub ping_samples: usize,
+    pub skip_download: bool,
+    pub skip_upload: bool,
+    /// Called with phase status messages.
+    pub on_progress: Option<Box<dyn Fn(&str)>>,
+}
+
+impl Default for Options {
+    /// Recommended OpenSpeedTest-like settings.
+    fn default() -> Self {
+        Options {
+            connections: 6,
+            duration: Duration::from_secs(15),
+            ping_samples: 10,
+            skip_download: false,
+            skip_upload: false,
+            on_progress: None,
+        }
+    }
+}
+
+/// HTTP client settings.
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
+    pub user_agent: String,
+    /// Skip TLS certificate verification (`-k` or an accepted warning).
+    pub insecure: bool,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        ClientConfig {
+            user_agent: DEFAULT_USER_AGENT.to_string(),
+            insecure: false,
+        }
+    }
+}
+
+/// Talks to an OpenSpeedTest server.
+pub struct Client {
+    pub(crate) agent: ureq::Agent,
+    pub(crate) base: BaseUrl,
+}
+
+/// Size of the scratch buffer used to drain response bodies.
+const READ_BUF: usize = 64 * 1024;
+
+impl Client {
+    pub fn new(base: BaseUrl, cfg: &ClientConfig) -> Self {
+        let tls = TlsConfig::builder()
+            .root_certs(RootCerts::PlatformVerifier)
+            .disable_verification(cfg.insecure)
+            .build();
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .user_agent(cfg.user_agent.as_str())
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .max_idle_connections(64)
+            .max_idle_connections_per_host(32)
+            .tls_config(tls)
+            .build()
+            .new_agent();
+        Client { agent, base }
+    }
+
+    pub fn base(&self) -> &BaseUrl {
+        &self.base
+    }
+
+    /// URL for `path` with a cache-busting query parameter.
+    pub(crate) fn url(&self, path: &str, salt: u64) -> String {
+        cache_bust(&self.base.endpoint(path), nanos_now().wrapping_add(salt))
+    }
+
+    /// GET with no-cache headers; `timeout` bounds the whole call if set.
+    pub(crate) fn get(
+        &self,
+        url: &str,
+        timeout: Option<Duration>,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        self.agent
+            .get(url)
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .config()
+            .timeout_global(timeout)
+            .build()
+            .call()
+    }
+
+    /// Verifies the server answers a GET on the download path.
+    pub fn check(&self, cancel: &Cancel) -> Result<(), Error> {
+        let wrap = |e: Error| e.context("connectivity check failed");
+        if cancel.is_cancelled() {
+            return Err(wrap(Error::Cancelled));
+        }
+        let mut resp = self.get(&self.url("/downloading", 0), None).map_err(|e| wrap(e.into()))?;
+        let status = resp.status();
+        drain(resp.body_mut(), || cancel.is_cancelled()).map_err(|e| wrap(e.into()))?;
+        if !status.is_success() {
+            return Err(Error::msg(format!(
+                "connectivity check: unexpected status {}",
+                status_text(status)
+            )));
+        }
+        Ok(())
+    }
+
+    /// Runs the connectivity check, ping, and any enabled download/upload phases.
+    ///
+    /// Always returns the result gathered so far; the error, if any, describes
+    /// what failed. A failing phase does not stop later phases.
+    pub fn run(&self, cancel: &Cancel, opt: &Options) -> (TestResult, Option<Error>) {
+        let connections = opt.connections.clamp(1, 32);
+        let duration = if opt.duration.is_zero() {
+            Duration::from_secs(15)
+        } else {
+            opt.duration
+        };
+        let ping_samples = if opt.ping_samples == 0 { 10 } else { opt.ping_samples };
+        let progress = |msg: &str| {
+            if let Some(f) = &opt.on_progress {
+                f(msg)
+            }
+        };
+
+        let mut res = TestResult {
+            server: self.base.raw.clone(),
+            scheme: self.base.scheme.clone(),
+            ping: Default::default(),
+            download: None,
+            upload: None,
+            started_at: SystemTime::now(),
+        };
+
+        progress("Retrieving server info...");
+        if let Err(e) = self.check(cancel) {
+            return (res, Some(e));
+        }
+
+        progress("Testing latency...");
+        match self.ping(cancel, ping_samples) {
+            Ok(p) => res.ping = p,
+            Err(e) => return (res, Some(e.context("ping"))),
+        }
+
+        let mut errs = Vec::new();
+        if !opt.skip_download {
+            progress("Testing download speed...");
+            match self.download(cancel, connections, duration) {
+                Ok(d) => res.download = Some(d),
+                Err(e) => errs.push(e.context("download")),
+            }
+        }
+        if !opt.skip_upload {
+            progress("Testing upload speed...");
+            match self.upload(cancel, connections, duration) {
+                Ok(u) => res.upload = Some(u),
+                Err(e) => errs.push(e.context("upload")),
+            }
+        }
+
+        let err = match errs.len() {
+            0 => None,
+            1 => errs.pop(),
+            _ => Some(Error::Multi(errs)),
+        };
+        (res, err)
+    }
+}
+
+/// Reads and discards `body` until EOF or until `stop()` returns true.
+/// Returns the number of bytes read.
+pub(crate) fn drain(body: &mut ureq::Body, stop: impl Fn() -> bool) -> std::io::Result<u64> {
+    let mut reader = body.as_reader();
+    let mut buf = vec![0u8; READ_BUF];
+    let mut total = 0u64;
+    loop {
+        if stop() {
+            return Ok(total);
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => total += n as u64,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(PartialRead { bytes: total, err: e }.into()),
+        }
+    }
+}
+
+/// An I/O error that occurred after some bytes were already read.
+#[derive(Debug)]
+pub(crate) struct PartialRead {
+    pub bytes: u64,
+    pub err: std::io::Error,
+}
+
+impl std::fmt::Display for PartialRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.err)
+    }
+}
+
+impl std::error::Error for PartialRead {}
+
+impl From<PartialRead> for std::io::Error {
+    fn from(p: PartialRead) -> Self {
+        std::io::Error::new(p.err.kind(), p)
+    }
+}
+
+/// Bytes read before the error, if `e` came from [`drain`].
+pub(crate) fn partial_bytes(e: &std::io::Error) -> u64 {
+    e.get_ref()
+        .and_then(|i| i.downcast_ref::<PartialRead>())
+        .map_or(0, |p| p.bytes)
+}
+
+/// `"404 Not Found"`, like Go's `resp.Status`.
+pub(crate) fn status_text(s: ureq::http::StatusCode) -> String {
+    match s.canonical_reason() {
+        Some(r) => format!("{} {}", s.as_u16(), r),
+        None => s.as_u16().to_string(),
+    }
+}
+
+pub(crate) fn cache_bust(url: &str, n: u64) -> String {
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}r={n}")
+}
+
+fn nanos_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// Time left until `t`, or zero.
+pub(crate) fn until(t: Instant) -> Duration {
+    t.saturating_duration_since(Instant::now())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ost::parse_server_url;
+    use crate::ost::testserver::TestServer;
+
+    fn client(srv: &TestServer) -> Client {
+        Client::new(parse_server_url(&srv.url()).unwrap(), &ClientConfig::default())
+    }
+
+    #[test]
+    fn cache_bust_separator() {
+        assert_eq!(cache_bust("http://h/a", 7), "http://h/a?r=7");
+        assert_eq!(cache_bust("http://h/a?x=1", 7), "http://h/a?x=1&r=7");
+    }
+
+    #[test]
+    fn ping_download_upload() {
+        let srv = TestServer::start();
+        let c = client(&srv);
+        let cancel = Cancel::new();
+
+        c.check(&cancel).unwrap();
+
+        let ping = c.ping(&cancel, 3).unwrap();
+        assert_eq!(ping.samples, 3);
+
+        let dl = c.download(&cancel, 2, Duration::from_millis(200)).unwrap();
+        assert!(dl.bytes > 0 && dl.bandwidth_bps > 0.0, "{dl:?}");
+
+        let ul = c.upload(&cancel, 2, Duration::from_millis(200)).unwrap();
+        assert!(ul.bytes > 0 && ul.bandwidth_bps > 0.0, "{ul:?}");
+        assert_eq!(ul.bytes % (1 << 20), 0);
+    }
+
+    #[test]
+    fn run_all_phases() {
+        let srv = TestServer::start();
+        let c = client(&srv);
+        let opt = Options {
+            connections: 2,
+            duration: Duration::from_millis(150),
+            ping_samples: 2,
+            ..Default::default()
+        };
+        let (res, err) = c.run(&Cancel::new(), &opt);
+        assert!(err.is_none(), "{err:?}");
+        assert!(res.download.is_some() && res.upload.is_some(), "{res:?}");
+        assert_eq!(res.ping.samples, 2);
+    }
+
+    #[test]
+    fn run_skips_phases() {
+        let srv = TestServer::start();
+        let c = client(&srv);
+        let opt = Options {
+            ping_samples: 1,
+            skip_download: true,
+            skip_upload: true,
+            ..Default::default()
+        };
+        let (res, err) = c.run(&Cancel::new(), &opt);
+        assert!(err.is_none());
+        assert!(res.download.is_none() && res.upload.is_none());
+    }
+
+    #[test]
+    fn check_bad_status() {
+        let srv = TestServer::start_with_status(404);
+        let err = client(&srv).check(&Cancel::new()).unwrap_err();
+        assert_eq!(err.to_string(), "connectivity check: unexpected status 404 Not Found");
+    }
+
+    #[test]
+    fn upload_bad_status_is_error() {
+        let srv = TestServer::start_with_upload_status(500);
+        let c = client(&srv);
+        let err = c.upload(&Cancel::new(), 1, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(err.to_string(), "upload status 500 Internal Server Error");
+    }
+
+    #[test]
+    fn partial_failure_keeps_download() {
+        let srv = TestServer::start_with_upload_status(500);
+        let opt = Options {
+            connections: 1,
+            duration: Duration::from_millis(100),
+            ping_samples: 1,
+            ..Default::default()
+        };
+        let (res, err) = client(&srv).run(&Cancel::new(), &opt);
+        assert!(res.download.is_some());
+        assert!(res.upload.is_none());
+        assert_eq!(err.unwrap().to_string(), "upload: upload status 500 Internal Server Error");
+    }
+
+    #[test]
+    fn connection_refused() {
+        // Bind then drop to get a port nothing listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let c = Client::new(
+            parse_server_url(&format!("http://127.0.0.1:{port}")).unwrap(),
+            &ClientConfig::default(),
+        );
+        let (res, err) = c.run(&Cancel::new(), &Options::default());
+        let err = err.unwrap();
+        assert!(err.to_string().starts_with("connectivity check failed: "), "{err}");
+        assert!(!err.is_cert_error());
+        assert_eq!(res.ping.samples, 0);
+    }
+
+    #[test]
+    fn cancelled_before_start() {
+        let srv = TestServer::start();
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let (_, err) = client(&srv).run(&cancel, &Options::default());
+        assert_eq!(err.unwrap().to_string(), "connectivity check failed: interrupted");
+    }
+
+    #[test]
+    fn cancel_mid_download_reports_partial_result() {
+        let srv = TestServer::start();
+        let c = client(&srv);
+        let cancel = Cancel::new();
+        let started = Instant::now();
+        let dl = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                cancel.cancel();
+            });
+            c.download(&cancel, 2, Duration::from_secs(30))
+        })
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(dl.bytes > 0);
+    }
+}
