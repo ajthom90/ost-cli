@@ -55,25 +55,30 @@ typedef uint64_t u64;
 #define UPLOAD_CHUNK 1048576UL       /* bytes per POST, as the Rust client */
 #define UPLOAD_CHUNK_STR "1048576"
 #define PROBE_MAX_BODY 4096          /* a probe drains at most this much */
-#define HDR_MAX 1024
-#define REQ_MAX 640
+#define LINE_MAX_ 256                /* a header line kept for parsing */
+#define HDR_TOTAL_MAX 65536          /* all of one response's headers */
+#define REQ_MAX (256 + 256 + 320 + (int)sizeof(OST_VERSION))
 #define ERR_MAX 200
 
 /* ---------- small output helpers (no stdio) ---------- */
 
 static char ob[2048];
 static int olen;
+static int ofd = 1;   /* where a full buffer goes: set by flush_to's callers */
 
-static void put(const char *s)
-{
-	while (*s && olen < (int)sizeof(ob))
-		ob[olen++] = *s++;
-}
+static void flush_to(int fd);
 
 static void putc_(char c)
 {
-	if (olen < (int)sizeof(ob))
-		ob[olen++] = c;
+	if (olen == (int)sizeof(ob))
+		flush_to(ofd);
+	ob[olen++] = c;
+}
+
+static void put(const char *s)
+{
+	while (*s)
+		putc_(*s++);
 }
 
 /* Unsigned decimal, right-aligned to width w. */
@@ -137,6 +142,7 @@ static void flush_to(int fd)
 
 static void eputs(const char *s)
 {
+	ofd = 2;
 	put(s);
 	flush_to(2);
 }
@@ -331,8 +337,8 @@ static int parse_url(const char *in, char *err, size_t errn)
 			err_quoted(err, errn, "invalid server URL: invalid port ", port, pl);
 			return -1;
 		}
-		memcpy(srv.port, port, pl);
-		srv.port[pl] = 0;
+		srv.port[0] = 0;
+		catu(srv.port, sizeof(srv.port), v);
 	} else {
 		strcpy(srv.port, srv.https ? "443" : "80");
 	}
@@ -374,10 +380,15 @@ struct conn {
 	unsigned long up_left;  /* request body bytes still to send */
 	u64 req_sent;         /* body bytes sent for this request */
 	unsigned short req_len, req_off, hlen;
+	unsigned char status_seen, len_seen, chunked;
+	unsigned char sending;   /* the response came while the body was going out */
+	unsigned char answered;  /* ...and it was a 2xx: finish sending, then go on */
+	unsigned gen;            /* bumped on every close: fds get reused */
+	unsigned long htotal; /* header bytes of this response */
 	u64 t0, t_hdr;        /* request start; headers complete */
 	char reason[48];      /* "404 Not Found" */
 	char req[REQ_MAX];
-	char hdr[HDR_MAX];
+	char line[LINE_MAX_]; /* the header line being read */
 };
 
 struct phase {
@@ -393,6 +404,7 @@ static void conn_close(struct conn *c, int st)
 	if (c->fd >= 0)
 		close(c->fd);
 	c->fd = -1;
+	c->gen++;
 	c->st = (unsigned char)st;
 }
 
@@ -408,6 +420,10 @@ static void record(struct phase *ph, const char *a, const char *b)
 
 static void fail(struct conn *c, struct phase *ph, const char *a, const char *b)
 {
+	/* An upload that did not finish with a 2xx doesn't count. */
+	if (ph->mode == M_UP && ph->bytes >= c->req_sent)
+		ph->bytes -= c->req_sent;
+	c->req_sent = 0;
 	record(ph, a, b);
 	conn_close(c, C_DEAD);
 }
@@ -426,6 +442,11 @@ static int start_connect(const struct sockaddr *sa, socklen_t len, int *pending)
 
 	if (fd < 0)
 		return -1;
+	if (fd >= FD_SETSIZE) {  /* select() can't watch it */
+		close(fd);
+		errno = EMFILE;
+		return -1;
+	}
 	if (set_nonblock(fd) < 0) {
 		close(fd);
 		return -1;
@@ -472,12 +493,20 @@ static void conn_request(struct conn *c, struct phase *ph)
 		    "Content-Length: " UPLOAD_CHUNK_STR "\r\n");
 	cat(r, REQ_MAX, "\r\n");
 	c->req_len = (unsigned short)strlen(r);
+	if (c->req_len >= REQ_MAX - 1) {
+		fail(c, ph, "request too long (server URL)", 0);
+		return;
+	}
 	c->req_off = 0;
 	c->up_left = ph->mode == M_UP ? UPLOAD_CHUNK : 0;
 	c->req_sent = 0;
 	c->hlen = 0;
+	c->htotal = 0;
+	c->status_seen = c->len_seen = c->chunked = 0;
+	c->sending = c->answered = 0;
 	c->status = 0;
 	c->keep = 1;
+	c->left = 0;
 	c->t0 = now_us();
 
 	if (c->fd < 0) {
@@ -507,76 +536,83 @@ static int ieq(const char *a, const char *b, size_t n)
 	return 1;
 }
 
-/* Parses c->hdr (status line and headers); 0 on success. */
-static int parse_headers(struct conn *c)
+/* The status line, len bytes in c->line; 0 on success. */
+static int parse_status(struct conn *c, size_t len)
 {
-	char *p = c->hdr, *end = c->hdr + c->hlen, *eol, *v;
-	int len_seen = 0, chunked = 0, http10;
+	const char *p = c->line;
+	size_t rl;
 
-	if (c->hlen < 12 || memcmp(p, "HTTP/1.", 7))
+	if (len < 12 || memcmp(p, "HTTP/1.", 7) || p[8] != ' ' || p[9] < '1' || p[9] > '5' ||
+	    p[10] < '0' || p[10] > '9' || p[11] < '0' || p[11] > '9')
 		return -1;
-	http10 = p[7] == '0';
-	c->keep = !http10;
-	if (p[8] != ' ' || p[9] < '1' || p[9] > '5' || p[10] < '0' || p[10] > '9' ||
-	    p[11] < '0' || p[11] > '9')
-		return -1;
+	c->keep = p[7] != '0';  /* HTTP/1.0 closes unless told otherwise */
 	c->status = (p[9] - '0') * 100 + (p[10] - '0') * 10 + (p[11] - '0');
-	for (eol = p; eol < end && *eol != '\r'; eol++)
+	rl = len - 9;
+	if (rl >= sizeof(c->reason))
+		rl = sizeof(c->reason) - 1;
+	memcpy(c->reason, p + 9, rl);
+	c->reason[rl] = 0;
+	return 0;
+}
+
+/* One header line, len bytes in c->line; 0 on success. */
+static int parse_header(struct conn *c, size_t len)
+{
+	const char *p = c->line, *eol = p + len, *v;
+	size_t nl;
+
+	for (v = p; v < eol && *v != ':'; v++)
 		;
-	{
-		size_t rl = (size_t)(eol - (p + 9));
+	if (v == eol)
+		return 0;
+	nl = (size_t)(v - p);
+	for (v++; v < eol && (*v == ' ' || *v == '\t'); v++)
+		;
+	while (eol > v && (eol[-1] == ' ' || eol[-1] == '\t'))
+		eol--;
+	if (nl == 14 && ieq(p, "content-length", 14)) {
+		u64 n = 0;
 
-		if (rl >= sizeof(c->reason))
-			rl = sizeof(c->reason) - 1;
-		memcpy(c->reason, p + 9, rl);
-		c->reason[rl] = 0;
+		if (v == eol || *v < '0' || *v > '9')
+			return -1;
+		for (; v < eol && *v >= '0' && *v <= '9'; v++)
+			n = n * 10 + (u64)(*v - '0');
+		c->left = n;
+		c->len_seen = 1;
+	} else if (nl == 17 && ieq(p, "transfer-encoding", 17)) {
+		c->chunked = (size_t)(eol - v) >= 7 && ieq(eol - 7, "chunked", 7);
+	} else if (nl == 10 && ieq(p, "connection", 10)) {
+		if ((size_t)(eol - v) >= 5 && ieq(v, "close", 5))
+			c->keep = 0;
+		else if ((size_t)(eol - v) >= 10 && ieq(v, "keep-alive", 10))
+			c->keep = 1;
 	}
-	c->left = 0;
-	for (p = eol + 2; p < end; p = eol + 2) {
-		for (eol = p; eol < end && *eol != '\r'; eol++)
-			;
-		if (eol == p)
-			break;
-		for (v = p; v < eol && *v != ':'; v++)
-			;
-		if (v == eol)
-			continue;
-		{
-			size_t nl = (size_t)(v - p);
+	return 0;
+}
 
-			for (v++; v < eol && (*v == ' ' || *v == '\t'); v++)
-				;
-			if (nl == 14 && ieq(p, "content-length", 14)) {
-				u64 n = 0;
-
-				if (v == eol || *v < '0' || *v > '9')
-					return -1;
-				for (; v < eol && *v >= '0' && *v <= '9'; v++)
-					n = n * 10 + (u64)(*v - '0');
-				c->left = n;
-				len_seen = 1;
-			} else if (nl == 17 && ieq(p, "transfer-encoding", 17)) {
-				chunked = (size_t)(eol - v) >= 7 && ieq(eol - 7, "chunked", 7);
-			} else if (nl == 10 && ieq(p, "connection", 10)) {
-				if ((size_t)(eol - v) >= 5 && ieq(v, "close", 5))
-					c->keep = 0;
-				else if ((size_t)(eol - v) >= 10 && ieq(v, "keep-alive", 10))
-					c->keep = 1;
-			}
-		}
-	}
-	if (chunked) {
+/* After the blank line: how the body is framed. */
+static void finish_headers(struct conn *c)
+{
+	if (c->chunked) {
 		c->body = B_CHUNK;
 		c->ck = K_SIZE;
 		c->left = 0;
 		c->size_digits = 0;
-	} else if (len_seen || c->status == 204 || c->status == 304) {
+	} else if (c->len_seen || c->status == 204 || c->status == 304) {
 		c->body = B_LEN;
 	} else {
 		c->body = B_CLOSE;
 		c->keep = 0;
 	}
-	return 0;
+}
+
+/* A download or upload request finished well: start the next one. */
+static void next_request(struct conn *c, struct phase *ph)
+{
+	c->req_sent = 0;  /* counted for good */
+	if (!c->keep)
+		conn_close(c, C_OFF);
+	conn_request(c, ph);
 }
 
 static void response_done(struct conn *c, struct phase *ph)
@@ -590,14 +626,18 @@ static void response_done(struct conn *c, struct phase *ph)
 		return;
 	}
 	if (c->status < 200 || c->status > 299) {
-		/* The server refused this upload: its bytes don't count. */
-		ph->bytes -= c->req_sent;
+		/* The server refused this upload: fail() drops its bytes. */
 		fail(c, ph, ph->mode == M_UP ? "upload status " : "download status ", c->reason);
 		return;
 	}
-	if (!c->keep)
-		conn_close(c, C_OFF);
-	conn_request(c, ph);
+	if (c->sending) {
+		/* Answered early (nginx does, for uploads): send the rest of the
+		 * body as the Rust client and browsers do, then go on. */
+		c->answered = 1;
+		c->st = C_SEND;
+		return;
+	}
+	next_request(c, ph);
 }
 
 /* Consumes body bytes; returns how many of the n were used. */
@@ -686,34 +726,56 @@ static void feed(struct conn *c, struct phase *ph, const char *p, size_t n)
 	int complete;
 
 	while (i < n && (c->st == C_SEND || c->st == C_HDR)) {
-		if (c->hlen >= HDR_MAX) {
+		char ch = p[i++];
+		size_t len;
+
+		if (++c->htotal > HDR_TOTAL_MAX) {
 			fail(c, ph, "response headers too large", 0);
 			return;
 		}
-		c->hdr[c->hlen++] = p[i++];
-		if (c->hlen >= 4 && !memcmp(c->hdr + c->hlen - 4, "\r\n\r\n", 4)) {
-			if (parse_headers(c) < 0) {
+		if (ch != '\n') {
+			if (c->hlen < LINE_MAX_)  /* longer lines: only the start matters */
+				c->line[c->hlen++] = ch;
+			continue;
+		}
+		len = c->hlen;
+		if (len && c->line[len - 1] == '\r')
+			len--;
+		c->hlen = 0;
+		if (!c->status_seen) {
+			if (parse_status(c, len) < 0) {
 				fail(c, ph, "invalid HTTP response", 0);
 				return;
 			}
-			if (c->status < 200) {  /* 1xx: wait for the real response */
-				c->hlen = 0;
-				continue;
-			}
-			c->t_hdr = now_us();
-			if (c->st == C_SEND)    /* answered before the body was sent */
-				c->keep = 0;
-			if (ph->mode == M_PROBE && !(c->body == B_LEN && c->left <= PROBE_MAX_BODY)) {
-				/* A server that ignores Range: hang up, don't drain it. */
-				c->keep = 0;
-				response_done(c, ph);
+			c->status_seen = 1;
+			continue;
+		}
+		if (len) {
+			if (parse_header(c, len) < 0) {
+				fail(c, ph, "invalid HTTP response", 0);
 				return;
 			}
-			c->st = C_BODY;
-			if (c->body == B_LEN && !c->left) {
-				response_done(c, ph);
-				return;
-			}
+			continue;
+		}
+		/* The blank line ends the headers. */
+		if (c->status < 200) {  /* 1xx: wait for the real response */
+			c->status_seen = c->len_seen = c->chunked = 0;
+			c->htotal = 0;
+			continue;
+		}
+		finish_headers(c);
+		c->t_hdr = now_us();
+		c->sending = c->st == C_SEND;  /* answered before the body was sent */
+		if (ph->mode == M_PROBE && !(c->body == B_LEN && c->left <= PROBE_MAX_BODY)) {
+			/* A server that ignores Range: hang up, don't drain it. */
+			c->keep = 0;
+			response_done(c, ph);
+			return;
+		}
+		c->st = C_BODY;
+		if (c->body == B_LEN && !c->left) {
+			response_done(c, ph);
+			return;
 		}
 	}
 	if (i < n && c->st == C_BODY) {
@@ -738,7 +800,10 @@ static void on_readable(struct conn *c, struct phase *ph)
 		return;
 	}
 	if (n == 0) {
-		if (c->st == C_BODY && c->body == B_CLOSE) {
+		if (c->answered) {  /* answered 2xx, then hung up mid-body */
+			c->keep = 0;
+			next_request(c, ph);
+		} else if (c->st == C_BODY && c->body == B_CLOSE) {
 			c->keep = 0;
 			response_done(c, ph);
 		} else {
@@ -779,14 +844,31 @@ static void on_writable(struct conn *c, struct phase *ph)
 		} else if (c->up_left) {
 			p = buf;
 			len = c->up_left < OST_BUF ? c->up_left : OST_BUF;
+		} else if (c->answered) {
+			next_request(c, ph);
+			return;
 		} else {
 			c->st = C_HDR;
 			break;
 		}
 		n = send(c->fd, p, len, flags);
 		if (n < 0) {
-			if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-				fail(c, ph, "write: ", strerror(errno));
+			if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+				int e = errno;
+				unsigned gen = c->gen;
+
+				if (c->answered) {  /* answered 2xx, then hung up */
+					c->keep = 0;
+					next_request(c, ph);
+					return;
+				}
+				/* The server may have answered (413, 500) and hung up:
+				 * read that first. If that ended the request, c is on
+				 * a new connection already. */
+				on_readable(c, ph);
+				if (c->gen == gen && c->st == C_SEND)
+					fail(c, ph, "write: ", strerror(e));
+			}
 			return;
 		}
 		if (c->req_off < c->req_len) {
@@ -842,14 +924,18 @@ static void pump(struct conn *cs, int n, struct phase *ph, u64 until)
 		for (i = 0; i < n && r > 0; i++) {
 			struct conn *c = &cs[i];
 			int fd = c->fd;
+			unsigned gen = c->gen;
 
 			if (fd < 0)
 				continue;
-			if (FD_ISSET(fd, &wr))
-				on_writable(c, ph);
-			if (c->fd == fd && FD_ISSET(fd, &rd) &&
+			/* Reads first: a server that answers an upload early
+			 * (413, 500) is heard before a write fails. */
+			if (FD_ISSET(fd, &rd) &&
 			    (c->st == C_SEND || c->st == C_HDR || c->st == C_BODY))
 				on_readable(c, ph);
+			if (c->gen == gen && FD_ISSET(fd, &wr) &&
+			    (c->st == C_CONN || c->st == C_SEND))
+				on_writable(c, ph);
 		}
 	}
 }
@@ -893,6 +979,7 @@ static struct {
 static void progress_msg(int on, const char *msg)
 {
 	if (on) {
+		ofd = 2;
 		put(msg);
 		put("\n");
 		flush_to(2);
@@ -904,12 +991,17 @@ static int dial(struct conn *c, char *err, size_t errn)
 {
 	struct addrinfo hints, *ai, *a;
 	int rc, pending;
-	char why[ERR_MAX] = "";
+	static char why[ERR_MAX];
 
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_family = AF_UNSPEC;
 	hints.ai_socktype = SOCK_STREAM;
+	why[0] = 0;
 	rc = getaddrinfo(srv.name, srv.port, &hints, &ai);
+	if (rc && cancelled) {
+		cat(err, errn, "interrupted");
+		return -1;
+	}
 	if (rc) {
 		cat(err, errn, "lookup ");
 		cat(err, errn, srv.name);
@@ -1048,8 +1140,8 @@ static int run_phase(int mode, int nconn, u64 dur, struct pres *out, char *err, 
 static int run(int nconn, u64 dur, int skip_down, int skip_up, int prog, char *err, size_t errn)
 {
 	struct conn *c = calloc(1, sizeof(*c));
-	u64 s[PING_SAMPLES];
-	char e[ERR_MAX];
+	static u64 s[PING_SAMPLES];
+	static char e[ERR_MAX];
 	int i, n = 0, rc;
 
 	if (!c) {
@@ -1169,6 +1261,7 @@ static u64 centi_mbps(const struct pres *p)
 
 static void human(void)
 {
+	ofd = 1;
 	put("OpenSpeedTest CLI by ost-cli\nServer: ");
 	put(srv.raw);
 	put("\n     Latency:  ");
@@ -1290,18 +1383,20 @@ static const char *client_arch(void)
 	return "arm";
 #elif defined(__m68k__)
 	return "m68k";
-#elif defined(__powerpc64__) && defined(__LITTLE_ENDIAN__)
-	return "ppc64le";
 #elif defined(__powerpc64__)
-	return "ppc64";
+	return "powerpc64";
 #elif defined(__powerpc__)
-	return "ppc";
+	return "powerpc";
 #elif defined(__riscv) && __riscv_xlen == 64
 	return "riscv64";
 #elif defined(__s390x__)
 	return "s390x";
 #elif defined(__mips__)
 	return "mips";
+#elif defined(__loongarch64)
+	return "loongarch64";
+#elif defined(__sparc__) && defined(__arch64__)
+	return "sparc64";
 #elif defined(__sparc__)
 	return "sparc";
 #else
@@ -1324,6 +1419,7 @@ static void json_phase(const char *name, const struct pres *p)
 
 static void json(void)
 {
+	ofd = 1;
 	put("{\n  \"type\": \"result\",\n  \"timestamp\": ");
 	put_timestamp(res.started);
 	put(",\n  \"server\": {\n    \"url\": ");
@@ -1356,6 +1452,7 @@ static const char usage_line[] = "Usage: ost-cli --server <url> [flags]\n";
 
 static void help(int fd)
 {
+	ofd = fd;
 	put("Run an internet speed test against an OpenSpeedTest server\n"
 	    "(lite build: plain HTTP only, no TLS)\n\n");
 	put(usage_line);
@@ -1376,6 +1473,7 @@ static void help(int fd)
 
 static int usage_error(const char *a, const char *b, const char *c)
 {
+	ofd = 2;
 	put("error: ");
 	put(a);
 	if (b)
@@ -1441,7 +1539,7 @@ int main(int argc, char **argv)
 	int json_out = 0, no_up = 0, no_down = 0, i, rc;
 	long nconn = OST_CONNECTIONS;
 	long long dur = 15 * (long long)SEC;
-	char err[512] = "", uerr[ERR_MAX] = "";
+	static char err[512], uerr[ERR_MAX];
 	struct sigaction sa;
 
 	for (i = 1; i < argc; i++) {
@@ -1476,6 +1574,7 @@ int main(int argc, char **argv)
 			else if (LONG("--no-download"))
 				no_down = 1;
 			else if (LONG("--version")) {
+				ofd = 1;
 				put("ost-cli " OST_VERSION " (lite)\n");
 				flush_to(1);
 				return EXIT_OK;
@@ -1519,6 +1618,7 @@ int main(int argc, char **argv)
 				case 'y':
 					break;
 				case 'V':
+					ofd = 1;
 					put("ost-cli " OST_VERSION " (lite)\n");
 					flush_to(1);
 					return EXIT_OK;
@@ -1556,6 +1656,7 @@ int main(int argc, char **argv)
 		return EXIT_USAGE;
 	}
 	if (parse_url(server, uerr, sizeof(uerr))) {
+		ofd = 2;
 		put("error: ");
 		put(uerr);
 		put("\n");
@@ -1589,6 +1690,7 @@ int main(int argc, char **argv)
 
 	if (!rc)
 		return EXIT_OK;
+	ofd = 2;
 	put("error: ");
 	put(err);
 	put("\n");

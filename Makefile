@@ -16,7 +16,7 @@ TARGETS := \
 export OST_CLI_VERSION := $(VERSION)
 export MACOSX_DEPLOYMENT_TARGET ?= 11.0
 
-.PHONY: build test vet fmt lint cross universal clean
+.PHONY: build test vet fmt lint cross universal clean lite nugget
 
 build:
 	$(CARGO) build --release --locked
@@ -65,3 +65,14 @@ universal:
 clean:
 	$(CARGO) clean
 	rm -rf ost-cli dist
+
+# ost-cli lite: the plain-HTTP C build for small systems (lite/).
+CC ?= cc
+lite:
+	$(CC) -std=c99 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE -Os \
+		-Wall -Wextra -DOST_VERSION='"$(VERSION)"' -o ost-cli-lite lite/ost-lite.c
+
+# ost-cli lite for Nugget Linux on a Macintosh Plus: needs Docker and the
+# Nugget toolchain (see lite/build-nugget.sh). Writes dist/nugget/ost-cli.
+nugget:
+	VERSION=$(VERSION) lite/build-nugget.sh

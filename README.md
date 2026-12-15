@@ -171,6 +171,46 @@ Verification is never persisted; accept only applies to that process.
 | 3 | TLS certificate refused |
 | 4 | Partial failure |
 
+## Small and vintage systems (ost-cli lite)
+
+`lite/ost-lite.c` is ost-cli in one portable C file, for machines the Rust
+build can't reach. It has the same flags, output, JSON and exit codes, but:
+
+- **Plain HTTP only.** There is no TLS, so use the server's HTTP address
+  (OpenSpeedTest serves HTTP on port 3000: `-s http://host:3000`). HTTPS URLs
+  are refused with a message saying so.
+- **One process, no threads.** A single `select()` loop drives every
+  connection. It uses no stdio and no floating point.
+- **Uploads count bytes the server has acknowledged.** A 1 MiB upload can
+  take minutes on a slow link, so the lite build doesn't wait for whole
+  uploads to finish. Uploads the server rejects (4xx/5xx) don't count.
+
+Build it on any POSIX system (Linux, macOS, the BSDs) with `make lite`, which
+writes `ost-cli-lite`.
+
+### Nugget Linux (Macintosh Plus)
+
+[Nugget Linux](https://github.com/ActionRetro/nugget-linux) runs on a stock
+Macintosh Plus, SE or Classic: a 68000 with no MMU, under uClinux. ost-cli
+lite builds for it with Nugget's own toolchain:
+
+1. Build Nugget's toolchain and C library (its README, "Building", step 1,
+   then `docker/build-uclibc.sh`).
+2. Run `make nugget VERSION=0.2.0`. It writes `dist/nugget/ost-cli`, a 78 KB
+   bFLT binary that needs about 19 KB of RAM while running.
+3. Get it onto the Mac. With Nugget's networking set, serve the folder
+   (`python3 -m http.server 8000 -d dist/nugget`) and run this in Nugget's
+   shell:
+
+   ```sh
+   wget -O /tmp/ost-cli http://YOUR-COMPUTER:8000/ost-cli
+   chmod +x /tmp/ost-cli
+   /tmp/ost-cli -s http://192.168.0.103:3000 -d 10
+   ```
+
+The Nugget build defaults to one connection (`-c`) and expects results in
+KB/s, not Mbps.
+
 ## How it works
 
 OpenSpeedTest serves static endpoints:
