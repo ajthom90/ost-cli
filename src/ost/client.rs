@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ureq::tls::{RootCerts, TlsConfig};
@@ -117,6 +117,26 @@ impl Client {
         cache_bust(&self.base.endpoint(path), nanos_now().wrapping_add(salt))
     }
 
+    /// GET for the connectivity check and ping samples: asks for only the
+    /// first byte of the payload (`Range: bytes=0-0`).
+    ///
+    /// OpenSpeedTest's `/downloading` is a ~30 MB file; fetching it whole for
+    /// the check plus every ping sample moved ~350 MB before the download
+    /// phase began. Ping timing is time-to-headers, so it is unaffected.
+    /// Servers that ignore `Range` answer 200 with the full body, which still
+    /// works (only slower).
+    pub(crate) fn get_probe(
+        &self,
+        url: &str,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        self.agent
+            .get(url)
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .header("Range", "bytes=0-0")
+            .call()
+    }
+
     /// GET with no-cache headers; `timeout` bounds the whole call if set.
     pub(crate) fn get(
         &self,
@@ -140,7 +160,7 @@ impl Client {
             return Err(wrap(Error::Cancelled));
         }
         let mut resp = self
-            .get(&self.url("/downloading", 0), None)
+            .get_probe(&self.url("/downloading", 0))
             .map_err(|e| wrap(e.into()))?;
         let status = resp.status();
         drain(resp.body_mut(), || cancel.is_cancelled()).map_err(|e| wrap(e.into()))?;
@@ -396,6 +416,35 @@ mod tests {
         let (res, err) = c.run(&Cancel::new(), &opt);
         assert!(err.is_none());
         assert!(res.download.is_none() && res.upload.is_none());
+    }
+
+    #[test]
+    fn check_and_ping_fetch_one_byte() {
+        let srv = TestServer::start();
+        let c = client(&srv);
+        let cancel = Cancel::new();
+        c.check(&cancel).unwrap();
+        assert_eq!(c.ping(&cancel, 10).unwrap().samples, 10);
+        assert_eq!(srv.payload_bytes_served(), 11);
+    }
+
+    #[test]
+    fn ping_works_when_server_ignores_range() {
+        let srv = TestServer::start_ignoring_range();
+        let c = client(&srv);
+        let cancel = Cancel::new();
+        c.check(&cancel).unwrap();
+        assert_eq!(c.ping(&cancel, 3).unwrap().samples, 3);
+        assert_eq!(srv.payload_bytes_served(), 4 * 64 * 1024);
+    }
+
+    #[test]
+    fn download_fetches_full_payload() {
+        let srv = TestServer::start();
+        let dl = client(&srv)
+            .download(&Cancel::new(), 1, Duration::from_millis(100))
+            .unwrap();
+        assert!(dl.bytes >= 64 * 1024, "{dl:?}");
     }
 
     #[test]

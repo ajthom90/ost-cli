@@ -19,7 +19,7 @@ impl Client {
             }
             let url = self.url("/downloading", i as u64);
             let start = Instant::now();
-            let mut resp = match self.get(&url, None) {
+            let mut resp = match self.get_probe(&url) {
                 Ok(r) => r,
                 Err(e) => {
                     last_err = Some(e.into());

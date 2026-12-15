@@ -2,25 +2,40 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 pub(crate) struct TestServer {
     port: u16,
+    served: Arc<AtomicU64>,
 }
 
 #[derive(Clone, Copy)]
 struct Behavior {
     download_status: u16,
     upload_status: u16,
+    /// Answer `Range: bytes=0-0` with 206 and one byte, like OpenSpeedTest's nginx.
+    honor_range: bool,
 }
+
+const OK: Behavior = Behavior {
+    download_status: 200,
+    upload_status: 200,
+    honor_range: true,
+};
 
 const PAYLOAD: usize = 64 * 1024;
 
 impl TestServer {
     pub fn start() -> Self {
+        Self::spawn(OK)
+    }
+
+    pub fn start_ignoring_range() -> Self {
         Self::spawn(Behavior {
-            download_status: 200,
-            upload_status: 200,
+            honor_range: false,
+            ..OK
         })
     }
 
@@ -28,36 +43,45 @@ impl TestServer {
         Self::spawn(Behavior {
             download_status: status,
             upload_status: status,
+            ..OK
         })
     }
 
     pub fn start_with_upload_status(status: u16) -> Self {
         Self::spawn(Behavior {
-            download_status: 200,
             upload_status: status,
+            ..OK
         })
     }
 
     fn spawn(b: Behavior) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let served = Arc::new(AtomicU64::new(0));
+        let counter = served.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                let counter = counter.clone();
                 thread::spawn(move || {
-                    let _ = handle(stream, b);
+                    let _ = handle(stream, b, &counter);
                 });
             }
         });
-        TestServer { port }
+        TestServer { port, served }
     }
 
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
+
+    /// Total `/downloading` body bytes sent so far.
+    pub fn payload_bytes_served(&self) -> u64 {
+        self.served.load(Ordering::SeqCst)
+    }
 }
 
 /// Serves requests on one connection until the client closes it.
-fn handle<S: Read + Write>(stream: S, b: Behavior) -> std::io::Result<()> {
+fn handle<S: Read + Write>(stream: S, b: Behavior, served: &AtomicU64) -> std::io::Result<()> {
     let mut r = BufReader::new(stream);
     loop {
         let mut line = String::new();
@@ -68,6 +92,7 @@ fn handle<S: Read + Write>(stream: S, b: Behavior) -> std::io::Result<()> {
         let method = parts.next().unwrap_or("").to_string();
         let path = parts.next().unwrap_or("").to_string();
         let mut content_length = 0usize;
+        let mut first_byte_only = false;
         loop {
             let mut h = String::new();
             r.read_line(&mut h)?;
@@ -78,6 +103,8 @@ fn handle<S: Read + Write>(stream: S, b: Behavior) -> std::io::Result<()> {
             if let Some((k, v)) = h.split_once(':') {
                 if k.eq_ignore_ascii_case("content-length") {
                     content_length = v.trim().parse().unwrap_or(0);
+                } else if k.eq_ignore_ascii_case("range") {
+                    first_byte_only = v.trim() == "bytes=0-0";
                 }
             }
         }
@@ -88,7 +115,19 @@ fn handle<S: Read + Write>(stream: S, b: Behavior) -> std::io::Result<()> {
 
         let (status, body): (u16, Vec<u8>) = if path.starts_with("/downloading") && method == "GET"
         {
-            (b.download_status, vec![b'x'; PAYLOAD])
+            let ok = b.download_status == 200;
+            let body = if ok && b.honor_range && first_byte_only {
+                vec![b'x'; 1]
+            } else {
+                vec![b'x'; PAYLOAD]
+            };
+            served.fetch_add(body.len() as u64, Ordering::SeqCst);
+            let status = if ok && b.honor_range && first_byte_only {
+                206
+            } else {
+                b.download_status
+            };
+            (status, body)
         } else if path.starts_with("/upload") && method == "POST" {
             (b.upload_status, Vec::new())
         } else {
@@ -96,6 +135,7 @@ fn handle<S: Read + Write>(stream: S, b: Behavior) -> std::io::Result<()> {
         };
         let reason = match status {
             200 => "OK",
+            206 => "Partial Content",
             404 => "Not Found",
             500 => "Internal Server Error",
             _ => "Status",
@@ -119,7 +159,6 @@ pub(crate) struct TlsTestServer {
 
 impl TlsTestServer {
     pub fn start() -> Self {
-        use std::sync::Arc;
         let ck = rcgen::generate_simple_self_signed(vec![
             "localhost".to_string(),
             "127.0.0.1".to_string(),
@@ -142,13 +181,7 @@ impl TlsTestServer {
                 thread::spawn(move || {
                     let conn = rustls::ServerConnection::new(config).unwrap();
                     let stream = rustls::StreamOwned::new(conn, tcp);
-                    let _ = handle(
-                        stream,
-                        Behavior {
-                            download_status: 200,
-                            upload_status: 200,
-                        },
-                    );
+                    let _ = handle(stream, OK, &AtomicU64::new(0));
                 });
             }
         });
