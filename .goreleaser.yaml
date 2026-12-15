@@ -4,23 +4,31 @@ project_name: ost-cli
 
 before:
   hooks:
-    - go mod tidy
+    - rustup default stable
+    - rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm x86_64-apple-darwin aarch64-apple-darwin
+    - cargo fetch --locked
 
+# Rust builds via cargo-zigbuild. Linux binaries are static (musl).
+# The macOS targets link Apple's Security framework (system certificate
+# verification), so releases run on a macOS runner where the SDK is present.
 builds:
   - id: ost-cli
-    main: ./cmd/ost-cli
+    builder: rust
     binary: ost-cli
+    flags:
+      - --release
+      - --locked
     env:
-      - CGO_ENABLED=0
-    goos:
-      - linux
-      - windows
-      - darwin
-    goarch:
-      - amd64
-      - arm64
-    ldflags:
-      - -s -w -X main.version={{.Version}}
+      - OST_CLI_VERSION={{ .Version }}
+      # Otherwise zig targets the build host's macOS version.
+      - MACOSX_DEPLOYMENT_TARGET=11.0
+    targets:
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-musl
+      - x86_64-pc-windows-gnu
+      - aarch64-pc-windows-gnullvm
+      - x86_64-apple-darwin
+      - aarch64-apple-darwin
 
 # Merge darwin/amd64 + darwin/arm64 into one universal (lipo-style) binary.
 # replace: true drops single-arch Darwin artifacts so releases ship one macOS build.
@@ -31,7 +39,7 @@ universal_binaries:
     replace: true
     name_template: ost-cli
 
-# Sign + notarize the universal macOS binary via quill (works on Linux CI).
+# Sign + notarize the universal macOS binary via quill.
 # Enabled only when MACOS_SIGN_P12 is set (GitHub Actions secrets).
 notarize:
   macos:

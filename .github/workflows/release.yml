@@ -9,25 +9,29 @@ permissions:
   contents: write
 
 jobs:
-  # Build all platforms; sign+notarize Darwin via quill (no macOS runner required).
+  # Build all platforms with cargo-zigbuild; sign+notarize Darwin via quill.
+  # macOS runner: the Apple targets link the Security framework from the SDK.
   # macOS ships as a single universal zip (arm64+amd64).
   release:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "stable"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: mlugg/setup-zig@v2
+
+      - name: Install cargo-zigbuild
+        run: cargo install --locked cargo-zigbuild
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean
+          args: release --clean --parallelism 1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # PAT with contents:write on ajthom90/homebrew-tap (GoReleaser brew publish)

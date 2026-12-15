@@ -1,6 +1,6 @@
+/target/
 /ost-cli
 /ost-cli.exe
 /dist/
-*.test
 coverage.out
 .DS_Store
