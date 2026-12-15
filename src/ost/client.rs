@@ -108,10 +108,6 @@ impl Client {
         Client { agent, base }
     }
 
-    pub fn base(&self) -> &BaseUrl {
-        &self.base
-    }
-
     /// URL for `path` with a cache-busting query parameter.
     pub(crate) fn url(&self, path: &str, salt: u64) -> String {
         cache_bust(&self.base.endpoint(path), nanos_now().wrapping_add(salt))

@@ -6,7 +6,7 @@ Command-line internet speed test client for [OpenSpeedTest](https://openspeedtes
 
 ## Install
 
-### From source (Rust 1.85+)
+### From source (Rust 1.88+)
 
 ```bash
 cargo install --locked --git https://github.com/ajthom90/ost-cli
@@ -18,8 +18,8 @@ Download the asset for your OS from the [Releases](https://github.com/ajthom90/o
 
 | Platform | Asset |
 |----------|--------|
-| **macOS** (Apple Silicon + Intel) | `ost-cli_darwin_all.zip` |
-| Linux amd64 / arm64 | `ost-cli_linux_amd64.tar.gz` / `ost-cli_linux_arm64.tar.gz` |
+| **macOS** 11+ (Apple Silicon + Intel) | `ost-cli_darwin_all.zip` |
+| Linux amd64 / arm64 (static, any distro) | `ost-cli_linux_amd64.tar.gz` / `ost-cli_linux_arm64.tar.gz` |
 | Windows amd64 / arm64 | `ost-cli_windows_amd64.zip` / `ost-cli_windows_arm64.zip` |
 
 #### macOS: signed & notarized
@@ -105,6 +105,33 @@ ost-cli -s http://192.168.0.103:3000 --json
 ost-cli -s http://192.168.0.103:3000 -d 5 -c 4
 ```
 
+Example output:
+
+```text
+OpenSpeedTest CLI by ost-cli
+Server: https://speedtest.example.com
+     Latency:     0.99 ms   (0.21 ms jitter)
+
+  Download:    928.40 Mbps (data used: 348.40 MB)
+    Upload:    887.50 Mbps (data used: 335.54 MB)
+```
+
+With `--json`, the result is a single object on stdout:
+
+```json
+{
+  "type": "result",
+  "timestamp": "2026-12-15T20:10:45Z",
+  "server": { "url": "https://speedtest.example.com", "scheme": "https" },
+  "ping": { "latency_ms": 0.99, "jitter_ms": 0.21, "samples": 10 },
+  "download": { "bandwidth_bps": 928409126.2, "bytes": 348403440, "elapsed_ms": 3002 },
+  "upload": { "bandwidth_bps": 887505471.9, "bytes": 335544320, "elapsed_ms": 3024 },
+  "client": { "version": "0.2.0", "os": "darwin", "arch": "arm64" }
+}
+```
+
+`download` / `upload` are omitted when skipped or failed. Progress messages and errors go to stderr.
+
 ### Flags
 
 | Flag | Description |
@@ -123,7 +150,7 @@ ost-cli -s http://192.168.0.103:3000 -d 5 -c 4
 ### TLS behavior
 
 - **HTTP** — no TLS.
-- **HTTPS with a valid certificate** — proceeds normally.
+- **HTTPS with a valid certificate** — proceeds normally. Certificates are checked against the operating system’s trust store, so a private CA you have installed (Keychain, Windows certificate store, or system CA bundle) is trusted.
 - **HTTPS with a bad/self-signed certificate**:
   - Interactive terminal: warning + `Accept this certificate and continue? [y/N]`
   - `-y`: accept after warning
@@ -150,6 +177,10 @@ OpenSpeedTest serves static endpoints:
 - `POST /upload` — accepts upload body  
 
 `ost-cli` opens multiple concurrent connections (default 6, matching the browser client), measures throughput, and reports decimal **Mbps**.
+
+- **Latency** is the mean time to response headers over 10 requests on a reused connection; **jitter** is the mean difference between successive samples. These requests (and the initial connectivity check) ask for a single byte of `/downloading`, so the test starts immediately.
+- **Download / upload** each run for `--duration` seconds; transfers stop at the deadline.
+- **Ctrl+C** stops the test and prints what was measured so far (exit code 4 if a phase completed); press it again to quit immediately.
 
 ## Development
 

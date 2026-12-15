@@ -2,7 +2,7 @@
 name = "ost-cli"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "CLI speed test client for OpenSpeedTest servers"
 license = "MIT"
 repository = "https://github.com/ajthom90/ost-cli"
