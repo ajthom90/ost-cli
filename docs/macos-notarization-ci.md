@@ -6,7 +6,7 @@ GitHub Actions can ship a **signed + notarized** universal macOS zip on every `v
 
 | Job | Runner | What it produces |
 |-----|--------|------------------|
-| `release` | `ubuntu-latest` | Linux/Windows archives + **one universal macOS zip** (`ost-cli_darwin_all.zip`, arm64+amd64 via GoReleaser `universal_binaries`); Darwin signed & notarized with [quill](https://github.com/anchore/quill) |
+| `release` | `macos-latest` | Rust builds via cargo-zigbuild (the Apple targets link the macOS SDK's Security framework); Linux/Windows archives + **one universal macOS zip** (`ost-cli_darwin_all.zip`, arm64+amd64 via GoReleaser `universal_binaries`); Darwin signed & notarized with [quill](https://github.com/anchore/quill) |
 
 Without the secrets below, `release` still builds all platforms but **skips** notarization.
 

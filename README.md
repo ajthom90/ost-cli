@@ -6,10 +6,10 @@ Command-line internet speed test client for [OpenSpeedTest](https://openspeedtes
 
 ## Install
 
-### From source (Go 1.22+)
+### From source (Rust 1.85+)
 
 ```bash
-go install github.com/ajthom90/ost-cli/cmd/ost-cli@latest
+cargo install --locked --git https://github.com/ajthom90/ost-cli
 ```
 
 ### From GitHub Releases
@@ -67,11 +67,11 @@ Cross-compile all release targets:
 make cross
 ```
 
-Produces binaries under `dist/` for Windows, macOS, and Linux (amd64 + arm64). On macOS with Xcode CLT, also builds `ost-cli_darwin_universal`.
+Produces binaries under `dist/` for Windows, macOS, and Linux (amd64 + arm64). Needs [zig](https://ziglang.org/) and [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) plus the targets from `rustup target add` (see `Makefile`). The macOS targets build only on macOS; with Xcode CLT it also builds `ost-cli_darwin_universal`.
 
 ### Automated releases
 
-Push a version tag (`v*`) to run GitHub Actions (GoReleaser): multi-platform archives, with a **universal** macOS zip signed and notarized via Apple’s notary service.
+Push a version tag (`v*`) to run GitHub Actions (GoReleaser with its Rust builder): multi-platform archives, with a **universal** macOS zip signed and notarized via Apple’s notary service.
 
 Maintainer setup for Apple credentials: **[docs/macos-notarization-ci.md](docs/macos-notarization-ci.md)**.
 
@@ -154,9 +154,9 @@ OpenSpeedTest serves static endpoints:
 ## Development
 
 ```bash
-make test
-make vet
-make build
+make test    # cargo test
+make vet     # cargo fmt --check + cargo clippy
+make build   # release binary at ./ost-cli
 ```
 
 ## Contributing
