@@ -21,7 +21,7 @@ Download the asset for your OS from the [Releases](https://github.com/ajthom90/o
 | **macOS** 11+ (Apple Silicon + Intel) | `ost-cli_darwin_all.zip` |
 | Linux amd64 / arm64 (static, any distro) | `ost-cli_linux_amd64.tar.gz` / `ost-cli_linux_arm64.tar.gz` |
 | Linux armv7 (Raspberry Pi and routers on a 32-bit OS) | `ost-cli_linux_armv7.tar.gz` |
-| FreeBSD amd64 (incl. pfSense, OPNsense) | `ost-cli_freebsd_amd64.tar.gz` |
+| FreeBSD 14+ amd64 (incl. current pfSense, OPNsense) | `ost-cli_freebsd_amd64.tar.gz` |
 | Windows amd64 / arm64 | `ost-cli_windows_amd64.zip` / `ost-cli_windows_arm64.zip` |
 
 #### macOS: signed & notarized
