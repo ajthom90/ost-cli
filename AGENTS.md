@@ -4,23 +4,23 @@ Instructions for AI coding agents and automated assistants working in this repos
 
 ## Project overview
 
-**ost-cli** is a Go command-line client that runs latency, download, and upload tests against [OpenSpeedTest](https://openspeedtest.com/) servers (self-hosted / LAN). Output resembles classic speedtest-cli; optional `--json` for scripting.
+**ost-cli** is a Rust command-line client that runs latency, download, and upload tests against [OpenSpeedTest](https://openspeedtest.com/) servers (self-hosted / LAN). Output resembles classic speedtest-cli; optional `--json` for scripting.
 
 | Item | Value |
 |------|--------|
-| Module | `github.com/ajthom90/ost-cli` |
-| Binary | `ost-cli` (`cmd/ost-cli`) |
+| Crate | `ost-cli` (`Cargo.toml`, edition 2024) |
+| Binary | `ost-cli` (`src/main.rs`) |
 | License | MIT |
-| Go | 1.25+ (see `go.mod`) |
-| Networking | stdlib `net/http`; multi-stream OST protocol |
+| Rust | stable, 1.85+ (`rust-version` in `Cargo.toml`) |
+| Networking | `ureq` (blocking) + `rustls`/ring with the OS platform verifier; one thread per stream |
 
 ## Layout
 
 ```text
-cmd/ost-cli/          # main, flags, exit codes, TLS policy wiring
-internal/ost/         # URL parse, ping, download, upload, Run orchestration
-internal/tlsutil/     # cert failures, insecure client, accept prompt
-internal/output/      # human + JSON formatters
+src/main.rs           # clap flags, exit codes, TLS policy wiring, Ctrl-C
+src/ost/              # URL parse, ping, download, upload, run orchestration
+src/tlsutil.rs        # cert probe, warning text, accept prompt, crypto provider
+src/output.rs         # human + JSON formatters
 .github/workflows/    # CI + release (GoReleaser)
 docs/                 # design, plans, notarization CI notes
 ```
@@ -28,20 +28,22 @@ docs/                 # design, plans, notarization CI notes
 ## Commands
 
 ```bash
-make test      # go test ./...
-make vet       # go vet ./...
-make build     # local ost-cli binary
-make cross     # multi-OS/arch into dist/ (+ universal on macOS with lipo)
+make test      # cargo test
+make vet       # cargo fmt --check + cargo clippy -D warnings
+make build     # release binary copied to ./ost-cli (VERSION=x.y.z sets --version)
+make cross     # cargo-zigbuild for all release targets into dist/ (+ universal on macOS)
 make clean
 ```
 
-Prefer `make test` and `make vet` before claiming work is done. Do not commit `dist/`, `ost-cli` binaries, or credentials.
+Prefer `make test` and `make vet` before claiming work is done. Do not commit `target/`, `dist/`, `ost-cli` binaries, or credentials.
 
 ## Conventions
 
 - **Keep changes focused.** Match existing style; avoid drive-by refactors and unrelated files.
-- **TDD when adding behavior.** Prefer tests next to packages (`internal/foo/foo_test.go`).
-- **No new deps** unless necessary; prefer stdlib. Current non-stdlib: `golang.org/x/term`.
+- **TDD when adding behavior.** Unit tests live in `#[cfg(test)] mod tests` beside the code; `src/ost/testserver.rs` is an in-process HTTP/HTTPS stand-in for OpenSpeedTest.
+- **No new deps** unless necessary; prefer std. Current deps: `ureq`, `rustls` (ring), `rustls-platform-verifier`, `clap`, `ctrlc`, `x509-parser`, `time`, `serde`/`serde_json`; dev: `rcgen`.
+- **Crypto provider:** ring, passed explicitly (`tlsutil::crypto_provider()`); do not switch to aws-lc-rs without checking cross builds.
+- **Version:** baked in from the `OST_CLI_VERSION` env var at build time (default `dev`); `Cargo.toml` `version` is not used.
 - **CLI flags:** required `--server` / `-s`; human output default; `--json` on stdout, diagnostics on stderr.
 - **Exit codes:** 0 ok, 1 usage, 2 network, 3 TLS refused, 4 partial failure — keep stable.
 - **TLS:** verify by default; interactive prompt on failure; `-k` / `-y` for automation; never persist trust stores unless explicitly designed.
@@ -50,7 +52,7 @@ Prefer `make test` and `make vet` before claiming work is done. Do not commit `d
 
 ## Releases
 
-- Tags `v*` trigger GoReleaser (see `.github/workflows/release.yml`, `.goreleaser.yaml`).
+- Tags `v*` trigger GoReleaser's Rust builder via cargo-zigbuild on a macOS runner (see `.github/workflows/release.yml`, `.goreleaser.yaml`). Linux is static musl; macOS minimum is 11.0 (`MACOSX_DEPLOYMENT_TARGET`).
 - macOS: universal binary (arm64+amd64), signed + notarized, shipped as `ost-cli_darwin_all.zip`.
 - Apple signing/notary secrets live only in GitHub Actions secrets — never commit `.p12`, `.p8`, or passwords.
 - Team ID in source/docs is public and OK; private keys are not.

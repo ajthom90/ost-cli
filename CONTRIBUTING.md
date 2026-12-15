@@ -19,8 +19,9 @@ Be respectful and constructive. Harassment or bad-faith behavior is not welcome.
 
 Requirements:
 
-- Go 1.25 or newer (see `go.mod`)
+- Rust stable 1.85 or newer ([rustup](https://rustup.rs/)) with `rustfmt` and `clippy`
 - `make` (optional but recommended)
+- For `make cross` only: [zig](https://ziglang.org/) and [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
 
 ```bash
 # Clone your fork (or this repo directly if you have write access):
@@ -31,13 +32,13 @@ make build
 ./ost-cli --version
 ```
 
-Useful targets (plain `go` equivalents shown for environments without `make`):
+Useful targets (plain `cargo` equivalents shown for environments without `make`):
 
 | Command | Without `make` | Purpose |
 |---------|----------------|---------|
-| `make test` | `go test ./...` | Run unit tests |
-| `make vet` | `go vet ./...` | Run `go vet` |
-| `make build` | `go build -o ost-cli ./cmd/ost-cli` | Build `ost-cli` for the host |
+| `make test` | `cargo test` | Run unit tests |
+| `make vet` | `cargo fmt --check && cargo clippy --all-targets -- -D warnings` | Formatting + lints |
+| `make build` | `cargo build --release` | Build `ost-cli` for the host |
 | `make cross` | see `Makefile` | Cross-compile release targets into `dist/` |
 
 ## Coding guidelines
