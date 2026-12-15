@@ -12,7 +12,7 @@ mod url;
 #[cfg(test)]
 pub(crate) mod testserver;
 
-pub use client::{Cancel, Client, ClientConfig, Options};
+pub use client::{Cancel, Client, ClientConfig, Options, ProgressFn};
 pub use error::Error;
 pub(crate) use error::is_rustls_cert_error;
 pub use math::{bandwidth_bps, format_data_used, jitter_ms, mbps, mean_latency_ms};

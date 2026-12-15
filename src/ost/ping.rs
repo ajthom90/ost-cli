@@ -34,7 +34,10 @@ impl Client {
                 continue;
             }
             if !status.is_success() {
-                last_err = Some(Error::msg(format!("unexpected status {}", status_text(status))));
+                last_err = Some(Error::msg(format!(
+                    "unexpected status {}",
+                    status_text(status)
+                )));
                 continue;
             }
             durations.push(elapsed);

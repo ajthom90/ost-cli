@@ -2,10 +2,10 @@ use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{CommandFactory, Parser};
 use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
 
-use ost_cli::ost::{self, Cancel, Client, ClientConfig, Options};
+use ost_cli::ost::{self, Cancel, Client, ClientConfig, Options, ProgressFn};
 use ost_cli::output;
 use ost_cli::tlsutil::{self, Action, ProbeError};
 
@@ -54,11 +54,23 @@ struct Cli {
     yes: bool,
 
     /// Parallel HTTP streams (1-32)
-    #[arg(short = 'c', long, default_value_t = 6, allow_negative_numbers = true, value_name = "N")]
+    #[arg(
+        short = 'c',
+        long,
+        default_value_t = 6,
+        allow_negative_numbers = true,
+        value_name = "N"
+    )]
     connections: i64,
 
     /// Seconds per download/upload phase
-    #[arg(short = 'd', long, default_value_t = 15.0, allow_negative_numbers = true, value_name = "SECONDS")]
+    #[arg(
+        short = 'd',
+        long,
+        default_value_t = 15.0,
+        allow_negative_numbers = true,
+        value_name = "SECONDS"
+    )]
     duration: f64,
 
     /// Skip upload test
@@ -119,8 +131,6 @@ fn run() -> u8 {
             return EXIT_USAGE;
         }
     };
-
-    tlsutil::install_crypto_provider();
 
     let mut insecure = false;
     if base.scheme == "https" {
@@ -191,7 +201,7 @@ fn run() -> u8 {
         });
     }
 
-    let on_progress: Option<Box<dyn Fn(&str)>> = if !cli.json && io::stderr().is_terminal() {
+    let on_progress: Option<ProgressFn> = if !cli.json && io::stderr().is_terminal() {
         Some(Box::new(|msg: &str| eprintln!("{msg}")))
     } else {
         None
@@ -245,12 +255,21 @@ mod tests {
 
     #[test]
     fn parses_short_and_long_flags() {
-        let c = Cli::try_parse_from(["ost-cli", "-s", "http://h", "-c", "4", "-d", "2.5", "-k", "-y", "--json"]).unwrap();
+        let c = Cli::try_parse_from([
+            "ost-cli", "-s", "http://h", "-c", "4", "-d", "2.5", "-k", "-y", "--json",
+        ])
+        .unwrap();
         assert_eq!(c.server.as_deref(), Some("http://h"));
         assert_eq!(c.connections, 4);
         assert_eq!(c.duration, 2.5);
         assert!(c.insecure && c.yes && c.json);
-        let c = Cli::try_parse_from(["ost-cli", "--server=http://h", "--no-upload", "--no-download"]).unwrap();
+        let c = Cli::try_parse_from([
+            "ost-cli",
+            "--server=http://h",
+            "--no-upload",
+            "--no-download",
+        ])
+        .unwrap();
         assert!(c.no_upload && c.no_download);
         assert_eq!(c.connections, 6);
         assert_eq!(c.duration, 15.0);

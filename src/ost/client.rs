@@ -28,6 +28,9 @@ impl Cancel {
     }
 }
 
+/// Progress callback for [`Options::on_progress`].
+pub type ProgressFn = Box<dyn Fn(&str)>;
+
 /// Options for a full [`Client::run`].
 pub struct Options {
     pub connections: usize,
@@ -36,7 +39,7 @@ pub struct Options {
     pub skip_download: bool,
     pub skip_upload: bool,
     /// Called with phase status messages.
-    pub on_progress: Option<Box<dyn Fn(&str)>>,
+    pub on_progress: Option<ProgressFn>,
 }
 
 impl Default for Options {
@@ -84,6 +87,7 @@ impl Client {
         let tls = TlsConfig::builder()
             .root_certs(RootCerts::PlatformVerifier)
             .disable_verification(cfg.insecure)
+            .unversioned_rustls_crypto_provider(crate::tlsutil::crypto_provider())
             .build();
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -128,7 +132,9 @@ impl Client {
         if cancel.is_cancelled() {
             return Err(wrap(Error::Cancelled));
         }
-        let mut resp = self.get(&self.url("/downloading", 0), None).map_err(|e| wrap(e.into()))?;
+        let mut resp = self
+            .get(&self.url("/downloading", 0), None)
+            .map_err(|e| wrap(e.into()))?;
         let status = resp.status();
         drain(resp.body_mut(), || cancel.is_cancelled()).map_err(|e| wrap(e.into()))?;
         if !status.is_success() {
@@ -151,7 +157,11 @@ impl Client {
         } else {
             opt.duration
         };
-        let ping_samples = if opt.ping_samples == 0 { 10 } else { opt.ping_samples };
+        let ping_samples = if opt.ping_samples == 0 {
+            10
+        } else {
+            opt.ping_samples
+        };
         let progress = |msg: &str| {
             if let Some(f) = &opt.on_progress {
                 f(msg)
@@ -217,7 +227,13 @@ pub(crate) fn drain(body: &mut ureq::Body, stop: impl Fn() -> bool) -> std::io::
             Ok(0) => return Ok(total),
             Ok(n) => total += n as u64,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(PartialRead { bytes: total, err: e }.into()),
+            Err(e) => {
+                return Err(PartialRead {
+                    bytes: total,
+                    err: e,
+                }
+                .into());
+            }
         }
     }
 }
@@ -281,7 +297,10 @@ mod tests {
     use crate::ost::testserver::TestServer;
 
     fn client(srv: &TestServer) -> Client {
-        Client::new(parse_server_url(&srv.url()).unwrap(), &ClientConfig::default())
+        Client::new(
+            parse_server_url(&srv.url()).unwrap(),
+            &ClientConfig::default(),
+        )
     }
 
     #[test]
@@ -344,14 +363,19 @@ mod tests {
     fn check_bad_status() {
         let srv = TestServer::start_with_status(404);
         let err = client(&srv).check(&Cancel::new()).unwrap_err();
-        assert_eq!(err.to_string(), "connectivity check: unexpected status 404 Not Found");
+        assert_eq!(
+            err.to_string(),
+            "connectivity check: unexpected status 404 Not Found"
+        );
     }
 
     #[test]
     fn upload_bad_status_is_error() {
         let srv = TestServer::start_with_upload_status(500);
         let c = client(&srv);
-        let err = c.upload(&Cancel::new(), 1, Duration::from_millis(100)).unwrap_err();
+        let err = c
+            .upload(&Cancel::new(), 1, Duration::from_millis(100))
+            .unwrap_err();
         assert_eq!(err.to_string(), "upload status 500 Internal Server Error");
     }
 
@@ -367,20 +391,30 @@ mod tests {
         let (res, err) = client(&srv).run(&Cancel::new(), &opt);
         assert!(res.download.is_some());
         assert!(res.upload.is_none());
-        assert_eq!(err.unwrap().to_string(), "upload: upload status 500 Internal Server Error");
+        assert_eq!(
+            err.unwrap().to_string(),
+            "upload: upload status 500 Internal Server Error"
+        );
     }
 
     #[test]
     fn connection_refused() {
         // Bind then drop to get a port nothing listens on.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let c = Client::new(
             parse_server_url(&format!("http://127.0.0.1:{port}")).unwrap(),
             &ClientConfig::default(),
         );
         let (res, err) = c.run(&Cancel::new(), &Options::default());
         let err = err.unwrap();
-        assert!(err.to_string().starts_with("connectivity check failed: "), "{err}");
+        assert!(
+            err.to_string().starts_with("connectivity check failed: "),
+            "{err}"
+        );
         assert!(!err.is_cert_error());
         assert_eq!(res.ping.samples, 0);
     }
@@ -391,7 +425,10 @@ mod tests {
         let cancel = Cancel::new();
         cancel.cancel();
         let (_, err) = client(&srv).run(&cancel, &Options::default());
-        assert_eq!(err.unwrap().to_string(), "connectivity check failed: interrupted");
+        assert_eq!(
+            err.unwrap().to_string(),
+            "connectivity check failed: interrupted"
+        );
     }
 
     #[test]
@@ -410,5 +447,36 @@ mod tests {
         .unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(dl.bytes > 0);
+    }
+
+    #[test]
+    fn https_self_signed_verified_fails_with_cert_error() {
+        let srv = crate::ost::testserver::TlsTestServer::start();
+        let c = Client::new(
+            parse_server_url(&srv.url()).unwrap(),
+            &ClientConfig::default(),
+        );
+        let err = c.check(&Cancel::new()).unwrap_err();
+        assert!(err.is_cert_error(), "{err} / {err:?}");
+    }
+
+    #[test]
+    fn https_self_signed_insecure_runs() {
+        let srv = crate::ost::testserver::TlsTestServer::start();
+        let cfg = ClientConfig {
+            insecure: true,
+            ..Default::default()
+        };
+        let c = Client::new(parse_server_url(&srv.url()).unwrap(), &cfg);
+        let opt = Options {
+            connections: 2,
+            duration: Duration::from_millis(150),
+            ping_samples: 2,
+            ..Default::default()
+        };
+        let (res, err) = c.run(&Cancel::new(), &opt);
+        assert!(err.is_none(), "{err:?}");
+        assert!(res.download.is_some() && res.upload.is_some());
+        assert_eq!(res.scheme, "https");
     }
 }
