@@ -19,7 +19,7 @@ Be respectful and constructive. Harassment or bad-faith behavior is not welcome.
 
 Requirements:
 
-- Rust stable 1.85 or newer ([rustup](https://rustup.rs/)) with `rustfmt` and `clippy`
+- Rust stable 1.88 or newer ([rustup](https://rustup.rs/)) with `rustfmt` and `clippy`
 - `make` (optional but recommended)
 - For `make cross` only: [zig](https://ziglang.org/) and [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
 

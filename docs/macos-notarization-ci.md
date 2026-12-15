@@ -73,8 +73,8 @@ gh secret set MACOS_NOTARY_ISSUER_ID
 ## Trigger a release
 
 ```bash
-git tag v0.1.1
-git push origin v0.1.1
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 Watch **Actions** → **Release**. When finished, the GitHub Release will include:
@@ -87,7 +87,9 @@ macOS users only need **one** download; unzip and run `ost-cli`.
 
 ## Local dry-run (optional)
 
-With the same env vars exported:
+Needs macOS with Xcode CLT, Rust (`rustup`), [zig](https://ziglang.org/), [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) and GoReleaser (`brew install rustup zig cargo-zigbuild goreleaser`). Without signing secrets, `goreleaser release --snapshot --clean --skip=publish,notarize --parallelism 1` builds every archive into `dist/`.
+
+To exercise signing and notarization too, export the same env vars:
 
 ```bash
 export MACOS_SIGN_P12="$(base64 -i Certificates.p12)"
@@ -96,7 +98,7 @@ export MACOS_NOTARY_KEY="$(base64 -i AuthKey_XXX.p8)"
 export MACOS_NOTARY_KEY_ID='...'
 export MACOS_NOTARY_ISSUER_ID='...'
 
-goreleaser release --snapshot --clean
+goreleaser release --snapshot --clean --skip=publish --parallelism 1
 ```
 
 ## Troubleshooting

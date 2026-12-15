@@ -1,13 +1,13 @@
 # ost-cli Design
 
 **Date:** 2026-08-06  
-**Status:** Approved for implementation planning  
+**Status:** Implemented (Go, 2026-08); rewritten in Rust 2026-12 with the same CLI, output and exit codes  
 **Repo:** https://github.com/ajthom90/ost-cli  
 **License:** MIT  
 
 ## Summary
 
-`ost-cli` is a Go command-line client that runs download, upload, and latency tests against a self-hosted [OpenSpeedTest](https://openspeedtest.com/) server. It produces human-readable output similar to classic `speedtest-cli` / Ookla CLI, plus optional JSON. It supports HTTP and HTTPS, with explicit handling and warnings for untrusted TLS certificates.
+`ost-cli` is a Rust command-line client that runs download, upload, and latency tests against a self-hosted [OpenSpeedTest](https://openspeedtest.com/) server. It produces human-readable output similar to classic `speedtest-cli` / Ookla CLI, plus optional JSON. It supports HTTP and HTTPS, with explicit handling and warnings for untrusted TLS certificates.
 
 ## Goals
 
@@ -30,7 +30,9 @@
 
 ## Approach
 
-**Go + stdlib HTTP**, multi-stream client mirroring OpenSpeedTest’s browser behavior (parallel GET `/downloading`, parallel POST `/upload`, multi-sample ping). Prefer few dependencies; `CGO_ENABLED=0` for portable binaries.
+**Rust + blocking HTTP (`ureq`)**, multi-stream client mirroring OpenSpeedTest’s browser behavior (parallel GET `/downloading`, parallel POST `/upload`, multi-sample ping), one OS thread per stream. TLS via `rustls` (ring) with the OS certificate verifier. Prefer few dependencies; Linux binaries are static (musl).
+
+The project was first written in Go (stdlib `net/http`) and ported to Rust in 2026-12; behavior is intentionally the same except where noted under [Runtime behavior](#runtime-behavior).
 
 ## CLI surface
 
@@ -95,7 +97,7 @@ Single result object on stdout after completion, including:
 
 | Phase | Method | Path | Notes |
 |-------|--------|------|--------|
-| Ping | GET or HEAD | `/` or `/downloading` + cache-bust query | RTT samples |
+| Ping | GET | `/downloading` + cache-bust query, `Range: bytes=0-0` | RTT samples (time to response headers) |
 | Download | GET | `/downloading?r=<random>` | Concurrent streams; discard body |
 | Upload | POST | `/upload?r=<random>` | `Content-Type: application/octet-stream`; reusable buffer |
 
@@ -105,7 +107,7 @@ Compatible with OpenSpeedTest static hosting and official Docker (`HTTP :3000`, 
 
 1. Normalize and validate base URL.
 2. HTTPS: TLS handshake / probe; apply TLS policy on failure.
-3. Connectivity check; fail fast with clear error.
+3. Connectivity check (`GET /downloading`, `Range: bytes=0-0`); fail fast with clear error.
 4. Ping/jitter: default **10** samples; latency = mean of successful samples; jitter = mean absolute successive difference.
 5. Download: `c` workers for ~`duration` seconds; sum bytes.
 6. Upload: same with POST chunks (~1–4 MiB buffers).
@@ -123,13 +125,15 @@ Wall-clock from phase start to phase end. **No overhead compensation in v1** (ra
 
 - Default 6 connections; discard download data; reuse upload buffers.
 - Prefer not advertising compression that would distort measurement.
-- Context cancellation on Ctrl+C.
-- Dial timeout ~10s; phase duration + grace for overall phase timeout.
-- HTTP/1.1 preferred when possible; HTTP/2 allowed if negotiated.
+- Ctrl+C / SIGTERM stops the run and reports what was measured (exit 4 if a phase completed); a second Ctrl+C exits immediately (130).
+- Dial timeout ~10s; phase duration + 5s grace bounds each in-flight request.
+- Download reads stop at the phase deadline (the Go version kept reading in-flight bodies, overrunning by up to the grace period).
+- Connectivity check and ping fetch one byte (`Range: bytes=0-0`) instead of the ~30 MB payload; servers that ignore `Range` still work. DNS is resolved once per run so ping samples exclude name resolution.
+- HTTP/1.1 only (one connection per stream).
 
 ## TLS policy
 
-- **Default:** system root verification (Go default).
+- **Default:** OS certificate verification (`rustls-platform-verifier`: Keychain on macOS, CryptoAPI on Windows, system roots on Linux).
 - **HTTP:** no TLS path.
 - **Valid HTTPS:** proceed without prompts.
 - **Verification failure** (self-signed, hostname mismatch, unknown CA, expired, etc.):
@@ -152,47 +156,44 @@ Wall-clock from phase start to phase end. **No overhead compensation in v1** (ra
 ## Package layout
 
 ```text
-cmd/ost-cli/          # main, flags, version ldflags
-internal/ost/         # ping, download, upload, result types
-internal/tlsutil/     # cert error handling, insecure transport
-internal/output/      # human + JSON formatters
-docs/superpowers/     # design + plans
+src/main.rs           # clap flags, exit codes, TLS policy wiring, Ctrl-C
+src/ost/              # URL, ping, download, upload, run orchestration, result types
+src/tlsutil.rs        # cert probe, warning text, prompt, crypto provider
+src/output.rs         # human + JSON formatters
+docs/superpowers/     # design history
 .github/workflows/    # ci.yml, release.yml
 LICENSE               # MIT
 README.md
-Makefile              # build, test, cross-compile helpers
-.go module files
+Makefile              # build, test, lint, cross-compile helpers
+Cargo.toml, Cargo.lock
 ```
 
 ## Build & release
 
-- Module: `github.com/ajthom90/ost-cli`
-- Version via `-ldflags "-X main.version=…"`
-- `CGO_ENABLED=0`
-- Artifacts:
+- Crate: `ost-cli` (`Cargo.toml`); version baked in from `OST_CLI_VERSION` at build time (default `dev`)
+- Cross-compiled with `cargo-zigbuild` via GoReleaser's Rust builder on a macOS runner
+- Release assets:
 
-| GOOS | GOARCH | Example name |
-|------|--------|--------------|
-| windows | amd64 | `ost-cli_windows_amd64.exe` |
-| windows | arm64 | `ost-cli_windows_arm64.exe` |
-| darwin | amd64 | `ost-cli_darwin_amd64` |
-| darwin | arm64 | `ost-cli_darwin_arm64` |
-| linux | amd64 | `ost-cli_linux_amd64` |
-| linux | arm64 | `ost-cli_linux_arm64` |
+| Platform | Rust target(s) | Asset |
+|----------|----------------|-------|
+| macOS (universal, signed + notarized, min 11.0) | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `ost-cli_darwin_all.zip` |
+| Linux amd64 / arm64 (static) | `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` | `ost-cli_linux_amd64.tar.gz` / `ost-cli_linux_arm64.tar.gz` |
+| Windows amd64 / arm64 | `x86_64-pc-windows-gnu` / `aarch64-pc-windows-gnullvm` | `ost-cli_windows_amd64.zip` / `ost-cli_windows_arm64.zip` |
 
-- **CI:** `go test`, `go vet`, build on PR/push.
-- **Release:** tag `v*` → GitHub Release with all six binaries + `SHA256SUMS` (GoReleaser preferred).
+- **CI:** `cargo fmt --check`, `clippy -D warnings`, `cargo test` on Linux/macOS/Windows; GoReleaser snapshot build.
+- **Release:** tag `v*` → GitHub Release with the archives + `SHA256SUMS`; Homebrew tap formula updated.
 
-### Install (v1)
+### Install
 
 ```bash
-go install github.com/ajthom90/ost-cli/cmd/ost-cli@latest
+brew install ajthom90/tap/ost-cli
+# or: cargo install --locked --git https://github.com/ajthom90/ost-cli
 # or download the matching asset from GitHub Releases
 ```
 
 ## Distribution & Homebrew
 
-**v1 deliverable:** GitHub Releases + `go install` only.
+**v1 deliverable:** GitHub Releases + `go install` only (now `cargo install`).
 
 **Immediately after first tagged release (same project plan, not blocking CLI completeness):**
 
@@ -205,15 +206,15 @@ go install github.com/ajthom90/ost-cli/cmd/ost-cli@latest
 ## Testing strategy
 
 - Unit tests: URL normalization, Mbps math, jitter, JSON shape, flag validation.
-- TLS policy tests with `net/http/httptest` and custom certificates where practical.
+- Protocol and TLS tests against an in-process HTTP/HTTPS stand-in server (`src/ost/testserver.rs`, self-signed certs via `rcgen`).
 - Integration (manual / optional CI if network allows): three servers above — trusted HTTPS, self-signed (`-k`/`-y`/refuse), HTTP.
-- Cross-compile smoke: all six `GOOS`/`GOARCH` produce binaries.
+- Cross-compile smoke: all six Rust targets produce binaries (`make cross`, GoReleaser snapshot in CI).
 
 ## Open decisions resolved
 
 | Topic | Decision |
 |-------|----------|
-| Language | Go |
+| Language | Go (v0.1.x); Rust from 2026-12 |
 | License | MIT |
 | Server default | None; `--server` required |
 | Output formats | Human + JSON |

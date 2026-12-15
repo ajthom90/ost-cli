@@ -11,7 +11,7 @@ Instructions for AI coding agents and automated assistants working in this repos
 | Crate | `ost-cli` (`Cargo.toml`, edition 2024) |
 | Binary | `ost-cli` (`src/main.rs`) |
 | License | MIT |
-| Rust | stable, 1.85+ (`rust-version` in `Cargo.toml`) |
+| Rust | stable, 1.88+ (`rust-version` in `Cargo.toml`) |
 | Networking | `ureq` (blocking) + `rustls`/ring with the OS platform verifier; one thread per stream |
 
 ## Layout
@@ -72,7 +72,7 @@ Prefer `make test` and `make vet` before claiming work is done. Do not commit `t
 
 - Contributions: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Issues / PRs: use the GitHub templates under `.github/`
-- Design history: `docs/superpowers/` (reference only; do not invent conflicting architecture without updating docs if behavior changes)
+- Design: `docs/superpowers/specs/2026-08-06-ost-cli-design.md` (keep it in step when behavior or architecture changes)
 
 ## Verification checklist
 
